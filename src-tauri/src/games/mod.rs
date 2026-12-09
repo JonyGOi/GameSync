@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 #[allow(unused_imports)]
 pub use model::{Game, Launcher, ScanReport, ScanWarning};
-use scanners::{battlenet, ea, epic, gog, heroic, itch, legendary, manual, steam, ubisoft, xbox, ScanOutcome};
+use scanners::{
+    battlenet, ea, epic, gog, heroic, itch, legendary, manual, steam, ubisoft, xbox, ScanOutcome,
+};
 
 pub fn scan_all(manual_folders: &[String]) -> ScanReport {
     let mut outcome = ScanOutcome::new();
@@ -82,7 +84,11 @@ mod tests {
     fn duplicate_paths_prefer_the_real_store_over_manual() {
         let steam = Game::new(Launcher::Steam, "Portal 2".into(), "/games/Portal 2".into())
             .with_cover("cover");
-        let manual = Game::new(Launcher::Manual, "Portal 2".into(), "/games/Portal 2".into());
+        let manual = Game::new(
+            Launcher::Manual,
+            "Portal 2".into(),
+            "/games/Portal 2".into(),
+        );
         let games = deduplicate(vec![manual, steam]);
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].launcher, Launcher::Steam);

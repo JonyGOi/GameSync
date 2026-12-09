@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use winreg::enums::{
     HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
 };
-use winreg::HKEY;
 use winreg::RegKey;
+use winreg::HKEY;
 
 #[derive(Debug, Clone)]
 pub struct RegEntry {

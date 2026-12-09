@@ -90,10 +90,7 @@ pub fn discover_libraries(root: &Path) -> Vec<PathBuf> {
         }
     }
 
-    libraries
-        .into_iter()
-        .filter(|path| path.is_dir())
-        .collect()
+    libraries.into_iter().filter(|path| path.is_dir()).collect()
 }
 
 fn scan_library(library: &Path, outcome: &mut ScanOutcome) {
@@ -150,7 +147,8 @@ fn parse_manifest_for_library(
         .and_then(|value| value.parse::<u32>().ok())
         .ok_or_else(|| "appid ausente ou inválido".to_string())?;
 
-    if let Some(flags) = field(app_state, "StateFlags").and_then(|value| value.parse::<u32>().ok()) {
+    if let Some(flags) = field(app_state, "StateFlags").and_then(|value| value.parse::<u32>().ok())
+    {
         if flags & 4 == 0 {
             return Ok(None);
         }
@@ -166,30 +164,22 @@ fn parse_manifest_for_library(
         return Ok(None);
     }
 
-    let install_dir = field(app_state, "installdir")
-        .ok_or_else(|| "installdir ausente".to_string())?;
+    let install_dir =
+        field(app_state, "installdir").ok_or_else(|| "installdir ausente".to_string())?;
 
     let install_path = match library_root {
-        Some(library) => library
-            .join("steamapps")
-            .join("common")
-            .join(&install_dir),
+        Some(library) => library.join("steamapps").join("common").join(&install_dir),
         None => PathBuf::from(&install_dir),
     };
 
-    let cover = format!(
-        "https://cdn.cloudflare.steamstatic.com/steam/apps/{app_id}/library_600x900.jpg"
-    );
+    let cover =
+        format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{app_id}/library_600x900.jpg");
 
     Ok(Some(
-        Game::new(
-            Launcher::Steam,
-            name,
-            install_path.display().to_string(),
-        )
-        .with_cover(cover)
-        .with_external_id(app_id.to_string())
-        .with_steam_app_id(app_id),
+        Game::new(Launcher::Steam, name, install_path.display().to_string())
+            .with_cover(cover)
+            .with_external_id(app_id.to_string())
+            .with_steam_app_id(app_id),
     ))
 }
 

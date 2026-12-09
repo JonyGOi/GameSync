@@ -57,8 +57,9 @@ pub fn save(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
         .map_err(|error| format!("Não foi possível serializar a configuração: {error}"))?;
     fs::write(&temporary, json)
         .map_err(|error| format!("Não foi possível gravar a configuração: {error}"))?;
-    fs::rename(&temporary, &path)
-        .map_err(|error| format!("Não foi possível concluir a gravação da configuração: {error}"))?;
+    fs::rename(&temporary, &path).map_err(|error| {
+        format!("Não foi possível concluir a gravação da configuração: {error}")
+    })?;
     Ok(())
 }
 
@@ -68,7 +69,8 @@ mod tests {
 
     #[test]
     fn old_configs_receive_new_schema_version() {
-        let config: AppConfig = serde_json::from_str(r#"{ "manualFolders": ["/games/My Game"] }"#).unwrap();
+        let config: AppConfig =
+            serde_json::from_str(r#"{ "manualFolders": ["/games/My Game"] }"#).unwrap();
         assert_eq!(config.schema_version, CONFIG_SCHEMA_VERSION);
         assert_eq!(config.manual_folders, vec!["/games/My Game"]);
     }

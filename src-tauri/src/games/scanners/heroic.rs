@@ -46,9 +46,7 @@ fn heroic_roots() -> Vec<PathBuf> {
     }
     if let Some(home) = dirs::home_dir() {
         roots.push(home.join(".config/heroic"));
-        roots.push(
-            home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic"),
-        );
+        roots.push(home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic"));
     }
     roots.sort();
     roots.dedup();

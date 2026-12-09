@@ -211,10 +211,7 @@ mod tests {
 
     #[test]
     fn accepts_legacy_library_folders_shape() {
-        let document = parse(
-            r#""libraryfolders" { "1" "/mnt/games/SteamLibrary" }"#,
-        )
-        .unwrap();
+        let document = parse(r#""libraryfolders" { "1" "/mnt/games/SteamLibrary" }"#).unwrap();
         assert_eq!(library_paths(&document), vec!["/mnt/games/SteamLibrary"]);
     }
 

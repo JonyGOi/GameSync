@@ -20,7 +20,8 @@ fn scan_windows(outcome: &mut ScanOutcome) {
     }
 
     for entry in registry::unique_entries(entries) {
-        let Some(install_path) = entry.value(&["path", "installLocation", "InstallLocation"]) else {
+        let Some(install_path) = entry.value(&["path", "installLocation", "InstallLocation"])
+        else {
             continue;
         };
         if !Path::new(install_path).is_dir() {

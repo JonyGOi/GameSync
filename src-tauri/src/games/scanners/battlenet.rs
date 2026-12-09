@@ -29,16 +29,23 @@ fn scan_windows(outcome: &mut ScanOutcome) {
         if !Path::new(install_path).is_dir() {
             continue;
         }
-        outcome.games.push(Game::new(
-            Launcher::BattleNet,
-            entry.key.clone(),
-            util::canonical_display(Path::new(install_path)),
-        )
-        .with_external_id(entry.key));
+        outcome.games.push(
+            Game::new(
+                Launcher::BattleNet,
+                entry.key.clone(),
+                util::canonical_display(Path::new(install_path)),
+            )
+            .with_external_id(entry.key),
+        );
     }
 
     for (folder, name) in known_games() {
-        if folder.is_dir() && !outcome.games.iter().any(|game| Path::new(&game.install_path) == folder) {
+        if folder.is_dir()
+            && !outcome
+                .games
+                .iter()
+                .any(|game| Path::new(&game.install_path) == folder)
+        {
             outcome.games.push(Game::new(
                 Launcher::BattleNet,
                 name.to_string(),

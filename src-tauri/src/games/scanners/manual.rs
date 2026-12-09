@@ -14,11 +14,7 @@ pub fn scan(manual_folders: &[String], outcome: &mut ScanOutcome) {
             continue;
         };
         let name = util::humanize_folder_name(&path);
-        let game = Game::new(
-            Launcher::Manual,
-            name,
-            util::canonical_display(&path),
-        );
+        let game = Game::new(Launcher::Manual, name, util::canonical_display(&path));
         outcome.games.push(game);
     }
 }
