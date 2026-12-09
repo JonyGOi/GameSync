@@ -1,6 +1,6 @@
 id: io.gamesync.desktop
 runtime: org.gnome.Platform
-runtime-version: '46'
+runtime-version: '50'
 sdk: org.gnome.Sdk
 command: gamesync
 finish-args:

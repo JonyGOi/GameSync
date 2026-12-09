@@ -67,7 +67,7 @@ jobs:
       - name: Build Flatpak
         run: |
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub org.gnome.Platform//46 org.gnome.Sdk//46
+          flatpak install --user -y flathub org.gnome.Platform//50 org.gnome.Sdk//50
           cp src-tauri/target/release/gamesync flatpak/gamesync
           cp src-tauri/resources/rclone flatpak/rclone
           cp src-tauri/icons/icon.png flatpak/icon.png
