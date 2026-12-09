@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "GameSync",
+  "version": "0.1.0",
+  "identifier": "io.gamesync.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "GameSync",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1000,
+        "minHeight": 680,
+        "resizable": true,
+        "fullscreen": false,
+        "center": true,
+        "backgroundColor": "#080a0e"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost https://cdn.akamai.steamstatic.com https://cdn.cloudflare.steamstatic.com data: blob:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost https://cdn.akamai.steamstatic.com https://cdn.cloudflare.steamstatic.com"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Game",
+    "shortDescription": "Sua biblioteca, atalhos Steam e saves em um só lugar",
+    "longDescription": "GameSync encontra seus jogos instalados, organiza capas, cria atalhos na Steam e mantém seus saves sincronizados entre computadores.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "appimage": { "bundleMediaFramework": false },
+      "deb": { "depends": [] }
+    },
+    "windows": {
+      "nsis": { "installMode": "currentUser" },
+      "wix": { "language": "pt-BR" }
+    }
+  }
+}
