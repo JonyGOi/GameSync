@@ -36,7 +36,7 @@ export function Sidebar({ page, onNavigate, gameCount }: SidebarProps) {
         <button type="button" className="nav-item is-future" disabled>
           <Gamepad2 size={18} />
           <span>Atalhos Steam</span>
-          <span className="nav-soon">Etapa 3</span>
+          <span className="nav-soon">Etapa 2</span>
         </button>
 
         <button type="button" className="nav-item is-future" disabled>
