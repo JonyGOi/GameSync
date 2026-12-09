@@ -1,6 +1,6 @@
 [package]
 name = "gamesync"
-version = "0.1.0"
+version = "1.0.0"
 description = "Biblioteca, atalhos Steam e saves sincronizados para jogos de todos os launchers"
 authors = ["GameSync contributors"]
 edition = "2021"

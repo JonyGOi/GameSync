@@ -1,4 +1,4 @@
-import { ArrowUpRight, Folder, FolderInput } from "lucide-react";
+import { ArrowUpRight, Check, Folder, FolderInput } from "lucide-react";
 import type { CSSProperties } from "react";
 import type { Game } from "../types";
 import { launcherInfo } from "../types";
@@ -8,21 +8,40 @@ import { CoverArt } from "./CoverArt";
 interface GameCardProps {
   game: Game;
   index: number;
+  selected: boolean;
+  selectionMode: boolean;
   onOpen: (game: Game) => void;
+  onToggleSelect: (game: Game) => void;
 }
 
-export function GameCard({ game, index, onOpen }: GameCardProps) {
+export function GameCard({
+  game,
+  index,
+  selected,
+  selectionMode,
+  onOpen,
+  onToggleSelect
+}: GameCardProps) {
   const launcher = launcherInfo(game.launcher);
 
   return (
     <article
-      className="game-card"
+      className={`game-card ${selected ? "is-selected" : ""}`}
       style={{ animationDelay: `${Math.min(index, 14) * 32}ms` }}
     >
       <button
         type="button"
+        className={`game-card__select ${selected ? "is-on" : ""}`}
+        aria-label={selected ? `Desmarcar ${game.name}` : `Selecionar ${game.name}`}
+        aria-pressed={selected}
+        onClick={() => onToggleSelect(game)}
+      >
+        {selected && <Check size={13} />}
+      </button>
+      <button
+        type="button"
         className="game-card__hitbox"
-        onClick={() => onOpen(game)}
+        onClick={() => (selectionMode ? onToggleSelect(game) : onOpen(game))}
         aria-label={`Abrir detalhes de ${game.name}`}
       >
         <div className="game-cover-wrap">

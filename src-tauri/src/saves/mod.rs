@@ -791,3 +791,43 @@ mod tests {
         assert!(validate_version_id("20260101-120000-abcdef").is_ok());
     }
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavesOverviewEntry {
+    pub game_id: String,
+    pub locations: usize,
+    pub files: usize,
+    pub versions: usize,
+    pub latest_version: Option<String>,
+}
+
+pub fn overview(
+    app: &AppHandle,
+    config: &AppConfig,
+    games: &[Game],
+) -> Result<Vec<SavesOverviewEntry>, String> {
+    let index = load_index(app)?;
+    let mut entries = Vec::new();
+    for game in games {
+        let (locations, _, _, _) = discover_locations(app, config, game)?;
+        let existing: Vec<&SaveLocation> = locations.iter().filter(|item| item.exists).collect();
+        let mut versions: Vec<&SaveVersion> = index
+            .versions
+            .iter()
+            .filter(|version| version.game_id == game.id)
+            .collect();
+        versions.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+        if existing.is_empty() && versions.is_empty() {
+            continue;
+        }
+        entries.push(SavesOverviewEntry {
+            game_id: game.id.clone(),
+            locations: existing.len(),
+            files: existing.iter().map(|item| item.file_count as usize).sum(),
+            versions: versions.len(),
+            latest_version: versions.first().map(|version| version.id.clone()),
+        });
+    }
+    Ok(entries)
+}

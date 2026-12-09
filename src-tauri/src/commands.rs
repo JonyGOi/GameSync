@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::config::{self, AppConfig};
 use crate::games::{self, ScanReport};
@@ -458,4 +458,177 @@ pub fn set_cloud_credentials(
 pub fn remove_cloud_credentials() -> Result<crate::saves::rclone::CloudCredentialsStatus, String> {
     crate::security::delete_cloud_credentials()?;
     Ok(crate::saves::rclone::credentials_status())
+}
+
+#[tauri::command]
+pub fn export_save_archive(
+    app: AppHandle,
+    game_ids: Vec<String>,
+    destination: String,
+    password: Option<String>,
+) -> Result<crate::archive::ArchiveExportReport, String> {
+    let config = config::load(&app)?;
+    let games = selected_games(&app, &game_ids)?;
+    let password = password.filter(|value| !value.is_empty());
+    if let Some(value) = password.as_deref() {
+        if value.chars().count() < 4 {
+            return Err("Use uma senha com pelo menos 4 caracteres.".to_string());
+        }
+    }
+    let destination = Path::new(&destination);
+    if destination.as_os_str().is_empty() {
+        return Err("Escolha onde salvar o backup.".to_string());
+    }
+    let mut sources = Vec::new();
+    for game in games {
+        let (locations, _, _, _) = crate::saves::discover_locations(&app, &config, &game)?;
+        let locations: Vec<crate::archive::ArchiveSourceLocation> = locations
+            .into_iter()
+            .filter(|location| location.exists && location.file_count > 0)
+            .map(|location| crate::archive::ArchiveSourceLocation {
+                id: location.id,
+                label: location.label,
+                original_path: location.path.clone(),
+                kind: location.kind,
+                source: location.source,
+                path: std::path::PathBuf::from(location.path),
+            })
+            .collect();
+        if locations.is_empty() {
+            continue;
+        }
+        sources.push(crate::archive::ArchiveSourceGame {
+            id: game.id,
+            name: game.name,
+            launcher: game.launcher_label,
+            locations,
+        });
+    }
+    crate::archive::export_archive_to(destination, &sources, password.as_deref())
+}
+
+#[tauri::command]
+pub fn inspect_save_archive(
+    app: AppHandle,
+    path: String,
+    password: Option<String>,
+) -> Result<crate::archive::ArchivePreview, String> {
+    let manifest = crate::archive::read_archive_manifest(
+        Path::new(&path),
+        password.as_deref().filter(|value| !value.is_empty()),
+    )?;
+    let config = config::load(&app)?;
+    let report = games::scan_all(&config.manual_folders);
+    crate::archive::preview(Path::new(&path), &manifest, &report.games, &config, &app)
+}
+
+#[tauri::command]
+pub fn import_save_archive(
+    app: AppHandle,
+    path: String,
+    password: Option<String>,
+    entry_keys: Vec<String>,
+) -> Result<crate::archive::ArchiveImportReport, String> {
+    if entry_keys.is_empty() {
+        return Err("Selecione pelo menos um local para restaurar.".to_string());
+    }
+    let password = password.filter(|value| !value.is_empty());
+    let manifest = crate::archive::read_archive_manifest(Path::new(&path), password.as_deref())?;
+    let config = config::load(&app)?;
+    let report = games::scan_all(&config.manual_folders);
+    let selected: std::collections::BTreeSet<String> = entry_keys.into_iter().collect();
+    let mut targets = std::collections::BTreeMap::new();
+    let mut by_game: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for archive_game in &manifest.games {
+        let Some(game) = report.games.iter().find(|game| game.id == archive_game.id) else {
+            continue;
+        };
+        let (locations, _, _, _) = crate::saves::discover_locations(&app, &config, game)?;
+        for location in &archive_game.locations {
+            let key = crate::archive::entry_key(&archive_game.id, &location.id);
+            if !selected.contains(&key) {
+                continue;
+            }
+            let target =
+                crate::archive::resolve_target(game, location, &locations).ok_or_else(|| {
+                    format!(
+                        "O local {} de {} não foi encontrado neste computador.",
+                        location.label, archive_game.name
+                    )
+                })?;
+            if let Some(current) = locations.iter().find(|item| {
+                item.id == location.id || item.label.eq_ignore_ascii_case(&location.label)
+            }) {
+                if current.file_count > 0 {
+                    by_game
+                        .entry(game.id.clone())
+                        .or_default()
+                        .push(current.id.clone());
+                }
+            }
+            targets.insert(key, target);
+        }
+    }
+    if targets.len() != selected.len() {
+        return Err(
+            "Alguns locais do backup não puderam ser restaurados porque o jogo não está instalado."
+                .to_string(),
+        );
+    }
+    let mut backups = Vec::new();
+    for (game_id, location_ids) in by_game {
+        let Some(game) = report.games.iter().find(|game| game.id == game_id) else {
+            continue;
+        };
+        let version = crate::saves::create_snapshot(
+            &app,
+            game,
+            &config,
+            &location_ids,
+            "Antes de importar ZIP",
+            "pre-import",
+        )
+        .map_err(|error| {
+            format!(
+                "A restauração foi cancelada porque o backup de segurança de {} falhou: {error}",
+                game.name
+            )
+        })?;
+        backups.push(version.id);
+    }
+    let staging = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Pasta de dados indisponível: {error}"))?
+        .join("archive-staging")
+        .join(uuid::Uuid::new_v4().to_string());
+    let stats = crate::archive::import_archive(
+        Path::new(&path),
+        password.as_deref(),
+        &manifest,
+        &selected,
+        &targets,
+        &staging,
+    )?;
+    log::info!(
+        "Backup importado: {} jogos, {} locais, {} arquivos",
+        stats.games,
+        stats.locations,
+        stats.files
+    );
+    Ok(crate::archive::ArchiveImportReport {
+        games: stats.games,
+        locations: stats.locations,
+        files: stats.files,
+        bytes: stats.bytes,
+        backups,
+    })
+}
+
+#[tauri::command]
+pub fn saves_overview(app: AppHandle) -> Result<Vec<crate::saves::SavesOverviewEntry>, String> {
+    let config = config::load(&app)?;
+    let report = games::scan_all(&config.manual_folders);
+    crate::saves::overview(&app, &config, &report.games)
 }

@@ -2,6 +2,10 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type {
   AppConfig,
   AppliedArtwork,
+  ArchiveExportReport,
+  ArchiveImportReport,
+  ArchivePreview,
+  SavesOverviewEntry,
   ArtworkAsset,
   ArtworkGallery,
   ArtworkKind,
@@ -719,5 +723,129 @@ export async function pickSaveFolder(): Promise<string | null> {
   });
   if (!selection) return null;
   return Array.isArray(selection) ? selection[0] ?? null : selection;
+}
+
+
+export async function pickArchiveDestination(defaultName: string): Promise<string | null> {
+  if (!isTauri) return `GameSync-demo/${defaultName}`;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  return save({
+    defaultPath: defaultName,
+    filters: [{ name: "Backup GameSync", extensions: ["zip"] }]
+  });
+}
+
+export async function pickArchiveFile(): Promise<string | null> {
+  if (!isTauri) return "GameSync-2026-01-09.zip";
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selection = await open({
+    multiple: false,
+    directory: false,
+    title: "Escolha um backup do GameSync",
+    filters: [{ name: "Backup GameSync", extensions: ["zip"] }]
+  });
+  if (!selection) return null;
+  return Array.isArray(selection) ? selection[0] ?? null : selection;
+}
+
+export async function exportSaveArchive(
+  gameIds: string[],
+  destination: string,
+  password: string | null
+): Promise<ArchiveExportReport> {
+  if (!isTauri) {
+    await delay(1200);
+    return {
+      path: destination,
+      games: gameIds.length,
+      locations: gameIds.length * 2,
+      files: gameIds.length * 24,
+      bytes: gameIds.length * 6_291_456,
+      encrypted: Boolean(password)
+    };
+  }
+  return invoke<ArchiveExportReport>("export_save_archive", { gameIds, destination, password });
+}
+
+export async function inspectSaveArchive(path: string, password: string | null): Promise<ArchivePreview> {
+  if (!isTauri) {
+    await delay(750);
+    if (password && password !== "gamesync") {
+      throw new Error("Senha incorreta ou ausente para este backup.");
+    }
+    return {
+      path,
+      createdAt: new Date(Date.now() - 4 * 86_400_000).toISOString(),
+      encrypted: true,
+      games: [
+        {
+          id: "demo-baldurs",
+          name: "Baldur's Gate 3",
+          launcher: "Steam",
+          installed: true,
+          locations: [
+            {
+              key: "demo-baldurs::loc-bg3-appdata",
+              id: "loc-bg3-appdata",
+              label: "Larian Studios/Baldur's Gate 3",
+              originalPath: "C:\\Users\\Jony\\AppData\\Local\\Larian Studios\\Baldur's Gate 3",
+              targetPath: "C:\\Users\\Jony\\AppData\\Local\\Larian Studios\\Baldur's Gate 3",
+              fileCount: 214,
+              bytes: 48_234_112
+            }
+          ]
+        },
+        {
+          id: "demo-hades",
+          name: "Hades",
+          launcher: "Epic Games",
+          installed: true,
+          locations: [
+            {
+              key: "demo-hades::loc-hades",
+              id: "loc-hades",
+              label: "Hades/saves",
+              originalPath: "C:\\Users\\Jony\\Documents\\Hades",
+              targetPath: "C:\\Users\\Jony\\Documents\\Hades",
+              fileCount: 34,
+              bytes: 8_912_896
+            }
+          ]
+        }
+      ]
+    };
+  }
+  return invoke<ArchivePreview>("inspect_save_archive", { path, password });
+}
+
+export async function importSaveArchive(
+  path: string,
+  password: string | null,
+  entryKeys: string[]
+): Promise<ArchiveImportReport> {
+  if (!isTauri) {
+    await delay(1200);
+    return {
+      games: 1,
+      locations: entryKeys.length,
+      files: entryKeys.length * 34,
+      bytes: entryKeys.length * 8_912_896,
+      backups: ["20260109-120000-demo"]
+    };
+  }
+  return invoke<ArchiveImportReport>("import_save_archive", { path, password, entryKeys });
+}
+
+
+export async function savesOverview(): Promise<SavesOverviewEntry[]> {
+  if (!isTauri) {
+    await delay(450);
+    return [
+      { gameId: "demo-baldurs", locations: 2, files: 248, versions: 3, latestVersion: "20260109-120000-demo" },
+      { gameId: "demo-hades", locations: 1, files: 34, versions: 1, latestVersion: "20260108-150000-demo" },
+      { gameId: "demo-stardew", locations: 1, files: 4, versions: 0, latestVersion: null }
+    ];
+  }
+  return invoke<SavesOverviewEntry[]>("saves_overview");
 }
 

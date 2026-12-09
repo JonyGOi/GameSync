@@ -47,16 +47,14 @@ fn binary_candidates(app: &AppHandle, config: &CloudConfig) -> Vec<PathBuf> {
         candidates.push(PathBuf::from(path));
     }
     if let Ok(resources) = app.path().resource_dir() {
-        candidates.push(resources.join(if cfg!(windows) {
+        let name = if cfg!(windows) {
             "rclone.exe"
         } else {
             "rclone"
-        }));
-        candidates.push(resources.join("bin").join(if cfg!(windows) {
-            "rclone.exe"
-        } else {
-            "rclone"
-        }));
+        };
+        candidates.push(resources.join(name));
+        candidates.push(resources.join("bin").join(name));
+        candidates.push(resources.join("resources").join(name));
     }
     candidates
 }
@@ -193,6 +191,13 @@ pub fn list_remote_versions(
     Ok(versions)
 }
 
+fn has_remote_conflict(local: Option<&str>, remote: Option<&CloudVersion>) -> bool {
+    match (local, remote) {
+        (Some(local), Some(remote)) => remote.id.as_str() > local,
+        _ => false,
+    }
+}
+
 pub fn versions_to_delete(versions: &[CloudVersion], keep: u8) -> Vec<String> {
     let keep = usize::from(keep.clamp(1, 5));
     versions
@@ -243,10 +248,7 @@ pub fn status(app: &AppHandle, config: &CloudConfig, game: Option<&Game>) -> Clo
         None => Vec::new(),
     };
     let credentials = crate::security::cloud_credentials().ok().flatten();
-    let conflict = match (&latest_local, versions.first()) {
-        (Some(local), Some(remote)) => remote.id > *local,
-        _ => false,
-    };
+    let conflict = has_remote_conflict(latest_local.as_deref(), versions.first());
     CloudStatus {
         available: true,
         binary: Some(binary.display().to_string()),
@@ -287,13 +289,11 @@ pub fn upload_version(
         .filter(|version| version.game_id == game.id)
         .map(|version| version.id.clone())
         .max();
-    if let (Some(local), Some(remote)) = (&local_latest, remote_versions.first()) {
-        if remote.id > *local && !force {
-            return Err(
-                "Conflito: existe uma versão mais recente na nuvem. Baixe ou force o envio."
-                    .to_string(),
-            );
-        }
+    if !force && has_remote_conflict(local_latest.as_deref(), remote_versions.first()) {
+        return Err(
+            "Conflito: existe uma versão mais recente na nuvem. Baixe ou force o envio."
+                .to_string(),
+        );
     }
     let local_dir = versions_root(app)?.join(version_id);
     if !local_dir.join("snapshot.json").is_file() {
@@ -395,6 +395,24 @@ pub fn remote_config_exists(config: &CloudConfig) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conflict_detects_newer_remote_version() {
+        let remote = CloudVersion {
+            id: "20260109-120000-bbbb".to_string(),
+            size: None,
+        };
+        assert!(has_remote_conflict(
+            Some("20260108-120000-aaaa"),
+            Some(&remote)
+        ));
+        assert!(!has_remote_conflict(
+            Some("20260110-120000-cccc"),
+            Some(&remote)
+        ));
+        assert!(!has_remote_conflict(None, Some(&remote)));
+        assert!(!has_remote_conflict(Some("20260108-120000-aaaa"), None));
+    }
 
     #[test]
     fn retention_keeps_newest_versions() {

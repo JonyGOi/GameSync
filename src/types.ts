@@ -356,3 +356,59 @@ export interface CloudCredentialsStatus {
   hint: string;
 }
 
+
+export interface SavesOverviewEntry {
+  gameId: string;
+  locations: number;
+  files: number;
+  versions: number;
+  latestVersion: string | null;
+}
+
+export interface ArchiveFilePreview {
+  relative: string;
+  size: number;
+}
+
+export interface ArchiveLocationPreview {
+  key: string;
+  id: string;
+  label: string;
+  originalPath: string;
+  targetPath: string | null;
+  fileCount: number;
+  bytes: number;
+}
+
+export interface ArchiveGamePreview {
+  id: string;
+  name: string;
+  launcher: string;
+  installed: boolean;
+  locations: ArchiveLocationPreview[];
+}
+
+export interface ArchivePreview {
+  path: string;
+  createdAt: string;
+  encrypted: boolean;
+  games: ArchiveGamePreview[];
+}
+
+export interface ArchiveExportReport {
+  path: string;
+  games: number;
+  locations: number;
+  files: number;
+  bytes: number;
+  encrypted: boolean;
+}
+
+export interface ArchiveImportReport {
+  games: number;
+  locations: number;
+  files: number;
+  bytes: number;
+  backups: string[];
+}
+

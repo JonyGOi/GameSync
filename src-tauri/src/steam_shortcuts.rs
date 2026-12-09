@@ -459,6 +459,10 @@ fn write_compat_mapping(
     Ok(backup_path)
 }
 
+fn grid_asset_name(appid: i32, kind: &str, extension: &str) -> String {
+    format!("{}{kind}.{extension}", appid as u32)
+}
+
 fn copy_artwork(
     game: &Game,
     root: &Path,
@@ -476,7 +480,6 @@ fn copy_artwork(
     if fs::create_dir_all(&grid).is_err() {
         return Vec::new();
     }
-    let id = (appid as u32).to_string();
     let mut copied = Vec::new();
     for (kind, path) in [
         ("", artwork.grid.as_ref()),
@@ -493,7 +496,7 @@ fn copy_artwork(
             .extension()
             .and_then(|value| value.to_str())
             .unwrap_or("png");
-        let destination = grid.join(format!("{id}{kind}.{extension}"));
+        let destination = grid.join(grid_asset_name(appid, kind, extension));
         if fs::copy(source, &destination).is_ok() {
             copied.push(destination.display().to_string());
         }
@@ -869,6 +872,14 @@ mod tests {
             entry_string(&parsed[0], "DevkitGameID").unwrap(),
             "gamesync:abc"
         );
+    }
+
+    #[test]
+    fn grid_artwork_filenames_use_appid_and_suffix() {
+        assert_eq!(grid_asset_name(-123, "", "png"), "4294967173.png");
+        assert_eq!(grid_asset_name(42, "_hero", "webp"), "42_hero.webp");
+        assert_eq!(grid_asset_name(42, "_logo", "jpg"), "42_logo.jpg");
+        assert_eq!(grid_asset_name(42, "_icon", "png"), "42_icon.png");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+mod archive;
 mod commands;
 mod config;
 mod games;
@@ -55,6 +56,7 @@ pub fn run() {
             commands::save_metadata_settings,
             commands::save_steam_settings,
             commands::save_locations,
+            commands::saves_overview,
             commands::create_save_snapshot,
             commands::restore_save_snapshot,
             commands::delete_save_version,
@@ -70,6 +72,9 @@ pub fn run() {
             commands::cloud_credentials_status,
             commands::set_cloud_credentials,
             commands::remove_cloud_credentials,
+            commands::export_save_archive,
+            commands::inspect_save_archive,
+            commands::import_save_archive,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o GameSync");

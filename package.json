@@ -1,7 +1,13 @@
 {
   "name": "gamesync",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
+  "description": "Biblioteca de jogos, atalhos Steam, sincronização de saves e backup ZIP",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JonyGOi/GameSync.git"
+  },
+  "license": "UNLICENSED",
   "type": "module",
   "scripts": {
     "dev": "vite --port 1420",

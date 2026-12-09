@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=GameSync
+Comment=Sua biblioteca, atalhos Steam e saves em um só lugar
+Exec=gamesync
+Icon=io.gamesync.desktop
+Terminal=false
+Type=Application
+Categories=Game;Utility;
+StartupWMClass=gamesync
+Keywords=games;steam;saves;backup;launcher;
+X-GNOME-UsesNotifications=true

@@ -1,0 +1,35 @@
+id: io.gamesync.desktop
+runtime: org.gnome.Platform
+runtime-version: '46'
+sdk: org.gnome.Sdk
+command: gamesync
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --share=network
+  - --filesystem=host
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.kde.StatusNotifierWatcher
+modules:
+  - name: gamesync
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 gamesync /app/bin/gamesync
+      - install -Dm755 rclone /app/bin/rclone
+      - install -Dm644 io.gamesync.desktop.desktop /app/share/applications/io.gamesync.desktop.desktop
+      - install -Dm644 io.gamesync.desktop.metainfo.xml /app/share/metainfo/io.gamesync.desktop.metainfo.xml
+      - install -Dm644 icon.png /app/share/icons/hicolor/512x512/apps/io.gamesync.desktop.png
+    sources:
+      - type: file
+        path: gamesync
+      - type: file
+        path: rclone
+      - type: file
+        path: io.gamesync.desktop.desktop
+      - type: file
+        path: io.gamesync.desktop.metainfo.xml
+      - type: file
+        path: icon.png

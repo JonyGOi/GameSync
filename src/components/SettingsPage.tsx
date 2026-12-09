@@ -595,17 +595,17 @@ export function SettingsPage({
           </p>
         </section>
 
-        <section className="settings-card is-locked">
+        <section className="settings-card">
           <div className="settings-card__heading">
             <span className="settings-icon"><PackageOpen size={19} /></span>
             <div>
               <h2>Backup em ZIP</h2>
               <p>Exporte e importe saves sem depender da nuvem.</p>
             </div>
-            <span className="stage-tag">Etapa 4</span>
+            <span className="stage-tag stage-tag--ok">Disponível</span>
           </div>
           <p className="settings-hint">
-            Inclui manifest, verificação SHA-256, AES-256 e proteção contra path traversal.
+            Use <strong>Importar ZIP</strong> na biblioteca ou selecione jogos e escolha <strong>Exportar ZIP</strong>. O arquivo inclui manifest.json, SHA-256 por arquivo e AES-256 opcional.
           </p>
         </section>
 
@@ -614,11 +614,11 @@ export function SettingsPage({
             <span className="settings-icon"><ShieldCheck size={19} /></span>
             <div>
               <h2>Sobre esta build</h2>
-              <p>GameSync 0.2.0 · Tauri 2 + React · Windows e Linux</p>
+              <p>GameSync 1.0.0 · Tauri 2 + React · Windows e Linux</p>
             </div>
           </div>
           <p className="settings-hint">
-            Etapa 2 concluída: artes da SteamGridDB, atalhos binários da Steam, Proton e backups automáticos.
+            Biblioteca completa com capas da SteamGridDB, atalhos e Proton, snapshots e nuvem via rclone, backup ZIP e restauração seletiva.
           </p>
         </section>
       </div>

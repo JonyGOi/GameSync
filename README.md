@@ -7,116 +7,172 @@
   **Sua biblioteca de jogos inteira, em um só lugar.**
 
   Aplicativo desktop para Windows e Linux que reúne jogos de vários launchers,
-  organiza a biblioteca local e prepara o caminho para capas, atalhos na Steam e
-  sincronização de saves.
+  organiza capas, cria atalhos na Steam e mantém seus saves sincronizados.
 
   ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)
   ![Rust](https://img.shields.io/badge/Rust-1.77%2B-000000?logo=rust)
   ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111)
+  ![Versão](https://img.shields.io/badge/versão-1.0.0-b8f35a)
   ![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-b8f35a)
+
+  [Baixar a versão mais recente](https://github.com/JonyGOi/GameSync/releases/latest)
 
 </div>
 
 ---
 
-## Status do projeto
+## O que é o GameSync
 
-> **Etapa 1 concluída:** descoberta de jogos, leitura de manifestos e biblioteca local.
+O GameSync encontra os jogos instalados na máquina, mostra tudo em uma grade única e
+cuida das tarefas chatas em volta deles: capas, atalhos na Steam, snapshots de saves,
+sincronização em nuvem e backup ZIP. Nada exige privilégios de administrador.
 
-O GameSync está sendo entregue em etapas. As integrações de capas, atalhos da Steam,
-sincronização em nuvem, backup ZIP e empacotamento ainda **não** fazem parte desta build.
-A interface já mostra esses recursos como bloqueados para deixar o escopo explícito.
+| Recurso | O que faz |
+| --- | --- |
+| **Biblioteca** | Steam, Epic (Heroic/Legendary), GOG, EA App, Ubisoft Connect, Xbox/Game Pass, Battle.net, itch.io e pastas manuais |
+| **Artes** | Busca, galerias e aplicação de capas na SteamGridDB API v2, com cache e escolha automática |
+| **Steam** | Cria e remove atalhos em `shortcuts.vdf`, grava AppID estável, capas e configuração de Proton |
+| **Saves** | Mapeamento Ludusavi, caminhos Proton/Wine, snapshots locais, restauração por jogo/local e detecção de conflitos |
+| **Nuvem** | Google Drive, Dropbox, OneDrive, S3 e WebDAV via rclone, com retenção de cinco versões |
+| **ZIP** | Exportação e importação offline com `manifest.json`, SHA-256, AES-256 e restauração seletiva |
 
-| Etapa | Escopo | Status |
-| :---: | --- | :---: |
-| 1 | Varredura de launchers, deduplicação, biblioteca e pastas manuais | **Concluída** |
-| 2 | SteamGridDB, galerias de imagens e atalhos na Steam | Planejada |
-| 3 | Sincronização de saves com rclone e nuvem | Planejada |
-| 4 | Exportação/importação ZIP e backups seletivos | Planejada |
-| 5 | Proton/Wine, conflitos e demais provedores | Planejada |
-| 6 | Criptografia, empacotamento e suíte completa de testes | Planejada |
+## Baixar e instalar
 
-## O que já funciona
+Os instaladores ficam em [Releases](https://github.com/JonyGOi/GameSync/releases/latest).
 
-- **Steam:** lê `libraryfolders.vdf`, encontra bibliotecas adicionais e interpreta os
-  arquivos `appmanifest_*.acf`. Funciona com Steam nativa e instalações Flatpak/Snap no Linux.
-- **Epic Games:** lê os manifestos `.item` em `ProgramData\Epic\EpicGamesLauncher\Data\Manifests`.
-- **Heroic Games Launcher:** lê os caches `legendary_library.json`, `gog_library.json` e
-  `sideload_apps.json`, incluindo o caminho Flatpak `~/.var/app/com.heroicgameslauncher.hgl`.
-- **Legendary:** lê `~/.config/legendary/installed.json`.
-- **GOG, EA App, Ubisoft Connect e Battle.net:** detecta instalações pelo Registro do Windows
-  (32 e 64 bits). O Battle.net também usa pastas conhecidas como fallback.
-- **Xbox / Game Pass:** varre `A:\XboxGames` até `Z:\XboxGames`.
-- **itch.io:** cobre instalação padrão no Windows, Linux e Flatpak.
-- **Pastas manuais:** adicione qualquer diretório pelo seletor nativo; os jogos entram na
-  mesma biblioteca e podem ser removidos depois.
-- **Deduplicação:** o mesmo caminho encontrado por fontes diferentes aparece uma única vez,
-  priorizando o launcher real em vez de uma pasta manual.
-- **Busca e filtros:** pesquise por nome, launcher, ID externo ou caminho e filtre por loja.
-- **Detalhes do jogo:** capa (quando disponível), launcher, executável, ID externo e caminho
-  de instalação com cópia para a área de transferência.
-- **Avisos de varredura:** falhas de leitura são mostradas sem interromper a biblioteca.
+### Windows 10/11
 
-A varredura é **somente leitura**. O GameSync não modifica arquivos de jogos nem diretórios
-de launchers nesta etapa.
+1. Baixe `GameSync_1.0.0_x64-setup.exe` (NSIS) ou o `.msi`.
+2. Execute o instalador. A instalação é **por usuário**, sem UAC.
+3. Abra o GameSync pelo menu Iniciar.
 
-## Capturas
+O WebView2 já vem no Windows 11 e na maioria dos Windows 10 atualizados. Se ele não
+estiver presente, o instalador pode baixá-lo; também é possível instalá-lo manualmente
+pelo [site da Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/).
 
-A interface usa tema escuro, acento verde-limão e uma grade de capas 2:3. Jogos sem imagem
-recebem uma capa gerada deterministicamente a partir do nome, sem depender de rede.
+### Bazzite / Fedora Atomic / Linux
 
-## Requisitos
-
-### Windows
-
-- Windows 10 ou 11 (x64).
-- [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) — já incluído no
-  Windows 11 e na maioria dos Windows 10 atualizados.
-- Para desenvolver: [Node.js 20+](https://nodejs.org/), [Rust 1.77+](https://rustup.rs/) e
-  Visual Studio Build Tools com **Desktop development with C++**.
-
-O aplicativo roda sem privilégios de administrador.
-
-### Linux
-
-Testado com Fedora e pensado para **Bazzite / Fedora Atomic**. Instale as dependências de
-compilação do Tauri 2:
+**AppImage** (recomendado para Bazzite):
 
 ```bash
-# Fedora / Bazzite (camada imutável: reinicie depois)
-sudo rpm-ostree install webkit2gtk4.1-devel gtk3-devel openssl-devel curl wget file \
-  libappindicator-gtk3-devel librsvg2-devel
-sudo rpm-ostree apply-live
+chmod +x GameSync_1.0.0_amd64.AppImage
+./GameSync_1.0.0_amd64.AppImage
 ```
 
-Em Fedora Workstation ou outra distro com DNF:
+**Flatpak** (instalação por usuário, sem sudo):
 
 ```bash
-sudo dnf install webkit2gtk4.1-devel gtk3-devel openssl-devel curl wget file \
-  libappindicator-gtk3-devel librsvg2-devel
+flatpak install --user GameSync_1.0.0_x86_64.flatpak
+flatpak run io.gamesync.desktop
 ```
 
-Se preferir não alterar o sistema base do Bazzite, compile dentro de um
-[Distrobox](https://distrobox.it/) Fedora. O binário final continua rodando no host.
+O Flatpak pede acesso ao sistema de arquivos para localizar launchers e saves; ele usa a
+porta `org.freedesktop.secrets` para o cofre de credenciais. Nenhuma etapa precisa de
+`rpm-ostree` ou de camadas no sistema base.
+
+> **Por que não há pacote RPM?** No Bazzite o sistema é imutável. AppImage e Flatpak
+> instalam e atualizam sem tocar na base; o `.deb` é gerado para outras distribuições.
+
+## Primeiros passos
+
+1. Abra o app e clique em **Escanear jogos**. A varredura é somente leitura.
+2. Use a busca, os filtros por launcher, **Na Steam** e **Com saves**, e a ordenação.
+3. Abra um jogo para ver detalhes, escolher arte, criar atalho ou gerenciar saves.
+4. Em **Configurações**, configure SteamGridDB, rclone e as opções de backup.
+
+### SteamGridDB
+
+1. Crie uma conta em [steamgriddb.com](https://www.steamgriddb.com/).
+2. Abra **Preferences → API** e gere uma chave pessoal.
+3. No GameSync, vá em **Configurações → SteamGridDB**, cole a chave e salve.
+
+A chave é validada contra a API v2 e fica no **cofre do sistema** (Windows Credential
+Manager / Secret Service), nunca em `config.json` ou nos logs.
+
+### Nuvem com rclone
+
+O rclone é incluído nos instaladores oficiais gerados pelo workflow de release. Para
+usar outra instalação, o app também procura `rclone` no `PATH` e em um caminho informado
+nas configurações.
+
+1. Em qualquer máquina, rode `rclone config` e crie um remote (por exemplo `gdrive`).
+2. No GameSync, escolha o provedor e informe o remote, por exemplo `gdrive:GameSync`.
+   O campo aceita `nome:` ou `nome:pasta`.
+3. Cole o conteúdo do `rclone.conf` em **Configurações → Credenciais da nuvem**.
+4. Ative a sincronização e escolha quantas versões manter (1 a 5).
+
+O `rclone.conf` fica no cofre do sistema. O app cria um arquivo temporário somente durante
+a chamada ao rclone e o remove depois. Snapshots sempre são criados antes de um envio ou
+restauração. Se houver uma versão mais nova na nuvem, o GameSync bloqueia o envio e pede
+confirmação para forçar ou baixar.
+
+## Backup ZIP
+
+Na biblioteca, clique nos checkboxes das capas para selecionar vários jogos. A barra de
+seleção oferece **Exportar ZIP**. Para restaurar, use **Importar ZIP** no topo da
+biblioteca ou na barra lateral.
+
+**Exportar**
+
+- Gera `manifest.json` com jogos, locais, tamanhos e SHA-256 de cada arquivo.
+- Permite proteger o ZIP com AES-256 e uma senha de pelo menos 4 caracteres.
+- Inclui os arquivos em `files/{jogo}/{local}/...`.
+
+**Importar**
+
+- Mostra uma prévia com jogos instalados, locais encontrados e tamanho.
+- Permite restaurar somente alguns jogos ou locais.
+- Antes de sobrescrever, cria um snapshot local chamado **Antes de importar ZIP**.
+- Recusa caminhos absolutos, `..`, arquivos fora do staging, hashes incorretos, ZIPs
+  truncados, senhas erradas e arquivos acima dos limites (4 GB por arquivo, 16 GB e
+  100.000 arquivos por backup).
+
+Os limites e a verificação de hash são aplicados durante a extração, não apenas na
+leitura do manifesto. O destino é sempre um local de save reconhecido na máquina atual;
+caminhos arbitrários do manifesto não são usados.
+
+## Testes
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml
+npm run typecheck
+npm run build
+```
+
+A suíte cobre, entre outros:
+
+- normalização de nomes e caminhos do manifesto Ludusavi;
+- conversão de caminhos Windows ↔ Proton/Wine;
+- detecção de conflito e retenção das cinco versões na nuvem;
+- AppID, nomes de capa e escrita segura de `shortcuts.vdf`;
+- remoção de atalhos pertencentes ao GameSync;
+- round-trip completo do ZIP, restauração seletiva e local de arquivo;
+- hash corrompido, senha errada, ZIP sem manifesto e path traversal;
+- limites de versão e persistência da configuração.
 
 ## Desenvolvimento
+
+Pré-requisitos: Node.js 20+, Rust 1.77+, e as dependências do Tauri 2.
 
 ```bash
 npm install
 npm run tauri dev
 ```
 
-O Vite sobe em `http://localhost:1420` e o Tauri abre a janela nativa. Para abrir apenas a
-interface no navegador, use `npm run dev`. Nesse modo, dados de demonstração substituem os
-scanners nativos.
+O Vite sobe em `http://localhost:1420`. Sem o runtime do Tauri, o frontend abre em
+**modo demonstração** com jogos fictícios — útil para revisar a interface no navegador.
 
-### Verificações
+### Linux / Bazzite
+
+Para compilar no Fedora/Bazzite, instale as dependências de desenvolvimento:
 
 ```bash
-npm run build                         # TypeScript + bundle de produção
-cargo test --manifest-path src-tauri/Cargo.toml
-cargo check --manifest-path src-tauri/Cargo.toml
+sudo rpm-ostree install webkit2gtk4.1-devel gtk3-devel openssl-devel curl wget file \
+  libappindicator-gtk3-devel librsvg2-devel
+sudo rpm-ostree apply-live
 ```
+
+Ou compile dentro de um [Distrobox](https://distrobox.it/) Fedora para não alterar a base.
 
 ### Build de produção
 
@@ -124,84 +180,77 @@ cargo check --manifest-path src-tauri/Cargo.toml
 npm run tauri build
 ```
 
-Artefatos gerados em `src-tauri/target/release/bundle/`:
+Artefatos em `src-tauri/target/release/bundle/`:
 
-- Windows: instalador NSIS `GameSync_0.1.0_x64-setup.exe` e MSI.
-- Linux: `.deb`, `.rpm` e AppImage.
+- Windows: `nsis/GameSync_1.0.0_x64-setup.exe` e `msi/GameSync_1.0.0_x64_en-US.msi`;
+- Linux: `appimage/GameSync_1.0.0_amd64.AppImage` e `deb/GameSync_1.0.0_amd64.deb`.
+
+O workflow `.github/workflows/release.yml` compila Windows, AppImage, `.deb` e Flatpak,
+baixa o rclone de cada plataforma e publica tudo em uma release quando uma tag `v*` é
+enviada. Para gerar o Flatpak localmente:
+
+```bash
+flatpak-builder --user --force-clean --repo=flatpak-repo build-dir flatpak/io.gamesync.desktop.yml
+flatpak build-bundle flatpak-repo GameSync_1.0.0_x86_64.flatpak io.gamesync.desktop
+```
+
+Copie o binário para `flatpak/gamesync`, o rclone para `flatpak/rclone` e o ícone para
+`flatpak/icon.png` antes de rodar o comando (o CI faz isso automaticamente).
 
 ## Onde ficam os dados
 
-Configuração (pastas manuais e versão do schema):
+| Dado | Windows | Linux |
+| --- | --- | --- |
+| Configuração | `%APPDATA%\io.gamesync.desktop\config.json` | `~/.config/io.gamesync.desktop/config.json` |
+| Snapshots | `%APPDATA%\io.gamesync.desktop\saves\versions` | `~/.local/share/io.gamesync.desktop/saves/versions` |
+| Logs | `%LOCALAPPDATA%\io.gamesync.desktop\logs\GameSync.log` | `~/.local/share/io.gamesync.desktop/logs/GameSync.log` |
+| Segredos | Credential Manager | Secret Service |
 
-| Sistema | Caminho |
-| --- | --- |
-| Windows | `%APPDATA%\io.gamesync.desktop\config.json` |
-| Linux | `~/.config/io.gamesync.desktop/config.json` |
+No Flatpak, esses caminhos ficam sob `~/.var/app/io.gamesync.desktop/`.
 
-Logs do aplicativo ficam no diretório de logs da plataforma, gerenciado pelo
-`tauri-plugin-log`. Credenciais de nuvem e SteamGridDB serão guardadas no cofre do sistema
-nas etapas seguintes — nunca em `config.json`.
-
-## Como a descoberta funciona
-
-Cada scanner é independente e devolve jogos + avisos. Depois da varredura, o GameSync:
-
-1. normaliza e canonicaliza os caminhos de instalação;
-2. gera um ID estável com SHA-256 do launcher + caminho;
-3. remove duplicatas, preferindo lojas reais a pastas manuais;
-4. ordena a biblioteca por nome.
-
-Uma falha em um launcher não derruba os demais. O relatório inclui `scannedAt`,
-`manualFolders`, `games` e `warnings`.
-
-## Estrutura
+## Arquitetura
 
 ```text
-src/                       React + TypeScript
-  components/              Sidebar, cards, detalhes, configurações
+src/                       React 19 + TypeScript + Vite
+  components/              biblioteca, detalhes, saves, ZIP, configurações
   lib/api.ts               pontes Tauri e fallback de demonstração
   types.ts                 tipos compartilhados e metadados dos launchers
 src-tauri/src/
   commands.rs              comandos Tauri
-  config.rs                configuração atômica em JSON
+  config.rs                configuração versionada com escrita atômica
+  archive.rs               ZIP, manifesto, hashes e importação segura
+  saves/                   Ludusavi, snapshots, restauração e rclone
   games/                   modelo, VDF, deduplicação e scanners
-  games/scanners/          Steam, Epic, Heroic, GOG, EA, Ubisoft, Xbox...
-src-tauri/capabilities/    permissões mínimas do Tauri
-assets/                    ícone-fonte do aplicativo
+  steam_shortcuts.rs       shortcuts.vdf e AppIDs
+  security.rs              cofre do sistema
+flatpak/                   manifesto, desktop file e metainfo
+.github/workflows/         builds Windows/Linux + release
 ```
 
-## Próximas etapas
-
-### SteamGridDB (etapa 2)
-
-A chave será configurada em **Configurações → SteamGridDB** e validada contra a API v2.
-Para obter uma chave: entre em [steamgriddb.com](https://www.steamgriddb.com/), abra
-**Preferences → API** e gere um token pessoal. A chave ficará no cofre do sistema e não
-será gravada em texto puro nem enviada para terceiros.
-
-A etapa 2 também adicionará busca de jogos, galerias de grids/heroes/logos/icons, filtros,
-cache local, escolha automática da melhor arte, escrita segura de `shortcuts.vdf` e suporte
-a Proton nos atalhos.
-
-### Sincronização e ZIP (etapas 3 e 4)
-
-A sincronização usará rclone embutido para Google Drive, Dropbox, OneDrive, S3 e WebDAV,
-com mapeamento de saves via manifestos Ludusavi e caminhos Proton/Wine. Cinco versões por
-arquivo, resolução de conflitos e seleção por jogo/local serão incluídas.
-
-O backup ZIP terá `manifest.json`, SHA-256 por arquivo, AES-256 opcional, proteção contra
-path traversal e zip bombs, backups automáticos e restauração seletiva. Os botões
-**Exportar ZIP** e **Importar ZIP** ficarão na barra superior da biblioteca.
+Cada scanner é independente: uma falha em um launcher vira um aviso e não derruba os
+demais. Os caminhos são canonicalizados, deduplicados e recebem um ID SHA-256 estável.
 
 ## Segurança
 
-- Nenhuma operação de escrita em jogos ou launchers nesta etapa.
-- Caminhos manuais são validados e canonicalizados antes de entrar na configuração.
-- A janela usa uma Content Security Policy restrita; apenas o CDN de capas da Steam é
-  permitido como origem externa de imagem.
-- Segredos serão armazenados no cofre nativo do sistema (Windows Credential Manager /
-  Secret Service no Linux), com fallback criptografado somente quando necessário.
+- Nenhuma operação exige administrador.
+- A janela usa Content Security Policy restrita e somente o CDN de imagens da Steam é
+  permitido externamente.
+- Escritas na Steam são feitas com confirmação e backup do `shortcuts.vdf`.
+- Segredos ficam no cofre nativo; o `config.json` nunca contém chaves ou senhas.
+- ZIP: AES-256 opcional, SHA-256 por arquivo, proteção contra traversal e zip bomb, e
+  snapshots automáticos antes da restauração.
+- Logs não registram credenciais nem conteúdo de saves.
+
+## Limitações conhecidas
+
+- A sincronização em nuvem requer rclone e um remote configurado; o login OAuth é feito
+  pelo próprio rclone.
+- Xbox/Game Pass é detectado por pastas `XboxGames` em unidades fixas; jogos com
+  proteção especial do Windows podem não expor executável ou saves.
+- A importação só restaura para jogos instalados e locais reconhecidos na máquina atual.
+- Metadados de save são baseados no manifesto Ludusavi; jogos muito novos podem precisar
+  de atualização do manifesto em **Configurações**.
 
 ## Licença
 
-Projeto pessoal em desenvolvimento. Todos os direitos reservados.
+Projeto pessoal. Todos os direitos reservados.

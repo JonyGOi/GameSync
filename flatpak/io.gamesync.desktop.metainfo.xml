@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.gamesync.desktop</id>
+  <name>GameSync</name>
+  <summary>Biblioteca, atalhos Steam e saves em um só lugar</summary>
+  <description>
+    <p>O GameSync reúne jogos de Steam, Epic, GOG, EA App, Ubisoft Connect, Xbox, Battle.net e itch.io em uma única biblioteca.</p>
+    <p>Ele busca capas na SteamGridDB, cria atalhos na Steam com suporte a Proton e sincroniza saves pela nuvem com o rclone. Também exporta e importa backups ZIP protegidos com AES-256.</p>
+  </description>
+  <launchable type="desktop-id">io.gamesync.desktop.desktop</launchable>
+  <url type="homepage">https://github.com/JonyGOi/GameSync</url>
+  <developer_name>GameSync contributors</developer_name>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2026-12-09"/>
+  </releases>
+  <categories>
+    <category>Game</category>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>games</keyword>
+    <keyword>steam</keyword>
+    <keyword>saves</keyword>
+    <keyword>backup</keyword>
+  </keywords>
+</component>

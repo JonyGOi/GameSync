@@ -4,6 +4,8 @@ import {
   ArrowRight,
   CheckCircle2,
   Clock3,
+  Download,
+  FileArchive,
   Folder,
   FolderPlus,
   Gamepad2,
@@ -13,6 +15,7 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  Upload,
   X
 } from "lucide-react";
 import { Sidebar, type Page } from "./components/Sidebar";
@@ -24,6 +27,7 @@ import { SettingsPage } from "./components/SettingsPage";
 import { ArtworkPicker } from "./components/ArtworkPicker";
 import { SteamPage } from "./components/SteamPage";
 import { SaveManager } from "./components/SaveManager";
+import { ArchiveExportDialog, ArchiveImportDialog } from "./components/ArchiveDialog";
 import {
   addGamesToSteam,
   addManualFolders,
@@ -31,10 +35,12 @@ import {
   getConfig,
   isTauri,
   listSteamShortcuts,
+  pickArchiveFile,
   pickFolders,
   removeGamesFromSteam,
   removeManualFolder,
   removeOwnedSteamShortcuts,
+  savesOverview,
   scanGames,
   steamGridDbStatus,
   steamShortcutStatus
@@ -84,6 +90,10 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [launcherFilter, setLauncherFilter] = useState<"all" | LauncherId>("all");
+  const [steamOnly, setSteamOnly] = useState(false);
+  const [saveOnly, setSaveOnly] = useState(false);
+  const [saveOverviewIds, setSaveOverviewIds] = useState<Set<string> | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
   const [sort, setSort] = useState<SortMode>("name");
   const [selectedGame, setSelectedGame] = useState<Game | null>(null);
   const [warningsOpen, setWarningsOpen] = useState(false);
@@ -94,6 +104,9 @@ export default function App() {
   const [steamStatus, setSteamStatus] = useState<SteamStatus | null>(null);
   const [shortcuts, setShortcuts] = useState<OwnedShortcut[]>([]);
   const [integrationBusy, setIntegrationBusy] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [archiveExportOpen, setArchiveExportOpen] = useState(false);
+  const [archiveImportPath, setArchiveImportPath] = useState<string | null>(null);
   useEffect(() => {
     void loadLibrary(true);
   }, []);
@@ -152,6 +165,34 @@ export default function App() {
       setSteamStatus(null);
       setShortcuts([]);
     }
+  }
+
+  function toggleSelection(game: Game) {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(game.id)) next.delete(game.id);
+      else next.add(game.id);
+      return next;
+    });
+  }
+
+  async function toggleSaveFilter() {
+    setSaveOnly((current) => !current);
+    if (saveOverviewIds || overviewLoading) return;
+    setOverviewLoading(true);
+    try {
+      const entries = await savesOverview();
+      setSaveOverviewIds(new Set(entries.map((entry) => entry.gameId)));
+    } catch (reason) {
+      pushToast("error", "Não foi possível verificar os saves", errorMessage(reason));
+    } finally {
+      setOverviewLoading(false);
+    }
+  }
+
+  async function openArchiveImport() {
+    const path = await pickArchiveFile();
+    if (path) setArchiveImportPath(path);
   }
 
   async function refreshLibrary() {
@@ -292,6 +333,8 @@ export default function App() {
     const normalizedSearch = normalizeSearch(search.trim());
     const filtered = games.filter((game) => {
       if (launcherFilter !== "all" && game.launcher !== launcherFilter) return false;
+      if (steamOnly && !steamOwnedIds.has(game.id)) return false;
+      if (saveOnly && !(saveOverviewIds?.has(game.id) ?? false)) return false;
       if (!normalizedSearch) return true;
       return [
         game.name,
@@ -313,15 +356,25 @@ export default function App() {
       }
       return left.name.localeCompare(right.name, "pt-BR", { sensitivity: "base" });
     });
-  }, [games, launcherFilter, search, sort]);
+  }, [games, launcherFilter, saveOnly, saveOverviewIds, search, sort, steamOnly, steamOwnedIds]);
 
-  const hasActiveFilters = search.trim().length > 0 || launcherFilter !== "all";
+  const selectedGames = useMemo(
+    () => games.filter((game) => selectedIds.has(game.id)),
+    [games, selectedIds]
+  );
+  const allFilteredSelected =
+    filteredGames.length > 0 && filteredGames.every((game) => selectedIds.has(game.id));
+
+  const hasActiveFilters =
+    search.trim().length > 0 || launcherFilter !== "all" || steamOnly || saveOnly;
   const manualFolders = config?.manualFolders ?? report?.manualFolders ?? [];
   const settingsConfig: AppConfig | null = config;
 
   function clearFilters() {
     setSearch("");
     setLauncherFilter("all");
+    setSteamOnly(false);
+    setSaveOnly(false);
   }
 
   async function handleRemoveAllShortcuts() {
@@ -341,7 +394,13 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <Sidebar page={page} onNavigate={navigate} gameCount={games.length} />
+      <Sidebar
+        page={page}
+        onNavigate={navigate}
+        gameCount={games.length}
+        onBackupZip={() => void openArchiveImport()}
+        onCloud={() => navigate("settings")}
+      />
 
       <main className="app-main">
         {page === "library" ? (
@@ -369,6 +428,15 @@ export default function App() {
                 </div>
 
                 <div className="header-actions">
+                  <button
+                    type="button"
+                    className="button button--secondary"
+                    onClick={() => void openArchiveImport()}
+                    disabled={busy}
+                  >
+                    <Upload size={17} />
+                    Importar ZIP
+                  </button>
                   <button
                     type="button"
                     className="button button--secondary"
@@ -504,11 +572,80 @@ export default function App() {
                       <span className="filter-pill__count">{launcherCounts.get(launcher.id)}</span>
                     </button>
                   ))}
+                  <span className="filter-divider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={`filter-pill filter-pill--status ${steamOnly ? "is-active" : ""}`}
+                    onClick={() => setSteamOnly((current) => !current)}
+                    aria-pressed={steamOnly}
+                  >
+                    <span className="filter-pill__dot filter-pill__dot--steam" />
+                    Na Steam
+                    <span className="filter-pill__count">{steamOwnedIds.size}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`filter-pill filter-pill--status ${saveOnly ? "is-active" : ""}`}
+                    onClick={() => void toggleSaveFilter()}
+                    aria-pressed={saveOnly}
+                  >
+                    <span className="filter-pill__dot filter-pill__dot--save" />
+                    Com saves
+                    <span className="filter-pill__count">
+                      {overviewLoading ? "…" : saveOverviewIds ? saveOverviewIds.size : "—"}
+                    </span>
+                  </button>
                   {hasActiveFilters && (
                     <button type="button" className="filter-clear" onClick={clearFilters}>
                       Limpar
                     </button>
                   )}
+                </div>
+              )}
+
+              {selectedIds.size > 0 && (
+                <div className="selection-bar" role="region" aria-label="Seleção em massa">
+                  <div className="selection-bar__count">
+                    <span className="selection-bar__icon"><FileArchive size={16} /></span>
+                    <div>
+                      <strong>{pluralize(selectedIds.size, "jogo selecionado", "jogos selecionados")}</strong>
+                      <span>Pronto para backup offline</span>
+                    </div>
+                  </div>
+                  <div className="selection-bar__actions">
+                    <button
+                      type="button"
+                      className="button button--ghost button--small"
+                      onClick={() =>
+                        setSelectedIds((current) => {
+                          const next = new Set(current);
+                          for (const game of filteredGames) {
+                            if (allFilteredSelected) next.delete(game.id);
+                            else next.add(game.id);
+                          }
+                          return next;
+                        })
+                      }
+                    >
+                      {allFilteredSelected ? "Desmarcar visíveis" : "Selecionar visíveis"}
+                    </button>
+                    <button
+                      type="button"
+                      className="button button--primary button--small"
+                      onClick={() => setArchiveExportOpen(true)}
+                    >
+                      <Download size={15} />
+                      Exportar ZIP
+                    </button>
+                    <button
+                      type="button"
+                      className="button button--ghost button--small"
+                      onClick={() => setSelectedIds(new Set())}
+                      aria-label="Limpar seleção"
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -550,13 +687,21 @@ export default function App() {
               ) : (
                 <div className="game-grid">
                   {filteredGames.map((game, index) => (
-                    <GameCard key={game.id} game={game} index={index} onOpen={setSelectedGame} />
+                    <GameCard
+                      key={game.id}
+                      game={game}
+                      index={index}
+                      selected={selectedIds.has(game.id)}
+                      selectionMode={selectedIds.size > 0}
+                      onOpen={setSelectedGame}
+                      onToggleSelect={toggleSelection}
+                    />
                   ))}
                 </div>
               )}
 
               <footer className="library-footer">
-                <span><Sparkles size={14} /> GameSync · Etapa 2</span>
+                <span><Sparkles size={14} /> GameSync · v1.0</span>
                 <span>Escritas na Steam sempre com confirmação e backup</span>
               </footer>
             </section>
@@ -618,6 +763,23 @@ export default function App() {
           }}
         />
       )}
+      {archiveExportOpen && (
+        <ArchiveExportDialog
+          games={selectedGames}
+          onClose={() => setArchiveExportOpen(false)}
+          onNotify={pushToast}
+        />
+      )}
+
+      {archiveImportPath && (
+        <ArchiveImportDialog
+          path={archiveImportPath}
+          onClose={() => setArchiveImportPath(null)}
+          onNotify={pushToast}
+          onImported={refreshLibrary}
+        />
+      )}
+
       <WarningsDialog open={warningsOpen} warnings={warnings} onClose={() => setWarningsOpen(false)} />
 
       {toast && (
