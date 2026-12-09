@@ -5,6 +5,7 @@ import {
   Cpu,
   Folder,
   Gamepad2,
+  HardDrive,
   Image as ImageIcon,
   Info,
   Layers3,
@@ -27,6 +28,7 @@ interface GameDetailsProps {
   onAddToSteam: (game: Game) => void;
   onRemoveFromSteam: (game: Game) => void;
   onClearArtwork: (game: Game) => void;
+  onManageSaves: (game: Game) => void;
 }
 
 export function GameDetails({
@@ -36,7 +38,8 @@ export function GameDetails({
   onPickArtwork,
   onAddToSteam,
   onRemoveFromSteam,
-  onClearArtwork
+  onClearArtwork,
+  onManageSaves
 }: GameDetailsProps) {
   const [copied, setCopied] = useState(false);
 
@@ -181,6 +184,10 @@ export function GameDetails({
             <button type="button" className="button button--primary" onClick={() => onPickArtwork(game)}>
               <Sparkles size={16} />
               Buscar artes
+            </button>
+            <button type="button" className="button button--secondary" onClick={() => onManageSaves(game)}>
+              <HardDrive size={16} />
+              Saves
             </button>
             {game.launcher === "steam" ? (
               <button type="button" className="button button--secondary" disabled>

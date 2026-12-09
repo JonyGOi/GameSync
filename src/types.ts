@@ -282,3 +282,77 @@ export function defaultConfig(): AppConfig {
     archive: { backupDirectory: null }
   };
 }
+
+export interface SaveLocation {
+  id: string;
+  label: string;
+  path: string;
+  kind: "file" | "dir";
+  source: "ludusavi" | "custom";
+  exists: boolean;
+  selected: boolean;
+  fileCount: number;
+  bytes: number;
+}
+
+export interface SaveVersion {
+  id: string;
+  gameId: string;
+  gameName: string;
+  createdAt: string;
+  label: string;
+  source: string;
+  fileCount: number;
+  bytes: number;
+  locations: string[];
+}
+
+export interface GameSaves {
+  gameId: string;
+  gameName: string;
+  locations: SaveLocation[];
+  versions: SaveVersion[];
+  manifestStatus: string;
+  manifestGame: string | null;
+  manifestHint: string | null;
+  protonPrefix: string | null;
+}
+
+export interface RestoreReport {
+  files: number;
+  bytes: number;
+  versionId: string;
+  backupVersion: SaveVersion | null;
+}
+
+export interface ManifestStatus {
+  available: boolean;
+  path: string;
+  gameCount: number;
+  updatedAt: string | null;
+  size: number;
+}
+
+export interface CloudVersion {
+  id: string;
+  size: number | null;
+}
+
+export interface CloudStatus {
+  available: boolean;
+  binary: string | null;
+  version: string | null;
+  remote: string | null;
+  configured: boolean;
+  message: string;
+  versions: CloudVersion[];
+  latestLocal: string | null;
+  conflict: boolean;
+}
+
+export interface CloudCredentialsStatus {
+  configured: boolean;
+  source: string | null;
+  hint: string;
+}
+

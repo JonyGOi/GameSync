@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use serde::Serialize;
 
@@ -815,12 +814,6 @@ pub fn remove_owned(app_config: &AppConfig) -> Result<SteamRemoveResult, String>
         return Err("A Steam não tem atalhos criados pelo GameSync.".to_string());
     }
     remove_games(app_config, &ids)
-}
-
-pub fn modified_at(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ mod commands;
 mod config;
 mod games;
 mod metadata;
+mod saves;
 mod security;
 mod steam_shortcuts;
 
@@ -53,6 +54,22 @@ pub fn run() {
             commands::remove_owned_steam_shortcuts,
             commands::save_metadata_settings,
             commands::save_steam_settings,
+            commands::save_locations,
+            commands::create_save_snapshot,
+            commands::restore_save_snapshot,
+            commands::delete_save_version,
+            commands::add_custom_save_location,
+            commands::remove_custom_save_location,
+            commands::set_save_location_enabled,
+            commands::ludusavi_status,
+            commands::refresh_ludusavi_manifest,
+            commands::save_cloud_settings,
+            commands::cloud_status,
+            commands::cloud_sync_game,
+            commands::cloud_download_version,
+            commands::cloud_credentials_status,
+            commands::set_cloud_credentials,
+            commands::remove_cloud_credentials,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o GameSync");

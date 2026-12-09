@@ -264,3 +264,198 @@ pub fn save_steam_settings(
     config::save(&app, &config)?;
     Ok(config)
 }
+
+fn game_by_id(app: &AppHandle, game_id: &str) -> Result<crate::games::Game, String> {
+    let config = config::load(app)?;
+    let report = games::scan_all(&config.manual_folders);
+    report
+        .games
+        .into_iter()
+        .find(|game| game.id == game_id)
+        .ok_or_else(|| "Jogo não encontrado. Atualize a biblioteca.".to_string())
+}
+
+#[tauri::command]
+pub fn save_locations(app: AppHandle, game_id: String) -> Result<crate::saves::GameSaves, String> {
+    let config = config::load(&app)?;
+    let game = game_by_id(&app, &game_id)?;
+    crate::saves::inspect_game(&app, &config, &game)
+}
+
+#[tauri::command]
+pub fn create_save_snapshot(
+    app: AppHandle,
+    game_id: String,
+    location_ids: Vec<String>,
+    label: Option<String>,
+) -> Result<crate::saves::SaveVersion, String> {
+    let config = config::load(&app)?;
+    let game = game_by_id(&app, &game_id)?;
+    crate::saves::create_snapshot(
+        &app,
+        &game,
+        &config,
+        &location_ids,
+        label.as_deref().unwrap_or("Snapshot manual"),
+        "manual",
+    )
+}
+
+#[tauri::command]
+pub fn restore_save_snapshot(
+    app: AppHandle,
+    game_id: String,
+    version_id: String,
+    location_ids: Vec<String>,
+) -> Result<crate::saves::RestoreReport, String> {
+    let config = config::load(&app)?;
+    let game = game_by_id(&app, &game_id)?;
+    crate::saves::restore_snapshot(&app, &config, &game, &version_id, &location_ids)
+}
+
+#[tauri::command]
+pub fn delete_save_version(app: AppHandle, version_id: String) -> Result<(), String> {
+    crate::saves::delete_version(&app, &version_id)
+}
+
+#[tauri::command]
+pub fn add_custom_save_location(
+    app: AppHandle,
+    game_id: String,
+    label: String,
+    path: String,
+) -> Result<AppConfig, String> {
+    crate::saves::add_custom_location(&app, &game_id, &label, &path)
+}
+
+#[tauri::command]
+pub fn remove_custom_save_location(
+    app: AppHandle,
+    game_id: String,
+    path: String,
+) -> Result<AppConfig, String> {
+    crate::saves::remove_custom_location(&app, &game_id, &path)
+}
+
+#[tauri::command]
+pub fn set_save_location_enabled(
+    app: AppHandle,
+    location_id: String,
+    enabled: bool,
+) -> Result<AppConfig, String> {
+    crate::saves::set_location_enabled(&app, &location_id, enabled)
+}
+
+#[tauri::command]
+pub fn ludusavi_status(app: AppHandle) -> Result<crate::saves::ManifestStatus, String> {
+    let config = config::load(&app)?;
+    crate::saves::manifest_status(&app, &config)
+}
+
+#[tauri::command]
+pub async fn refresh_ludusavi_manifest(
+    app: AppHandle,
+) -> Result<crate::saves::ManifestStatus, String> {
+    let config = config::load(&app)?;
+    crate::saves::download_manifest(&app, &config).await
+}
+
+#[tauri::command]
+pub fn save_cloud_settings(
+    app: AppHandle,
+    cloud: crate::config::CloudConfig,
+) -> Result<AppConfig, String> {
+    if !matches!(
+        cloud.provider.as_str(),
+        "google-drive" | "dropbox" | "onedrive" | "s3" | "webdav"
+    ) {
+        return Err("Provedor de nuvem inválido.".to_string());
+    }
+    if let Some(remote) = cloud.remote.as_deref() {
+        if !remote.trim().is_empty() && !remote.contains(':') {
+            return Err("O remote deve seguir o formato nome:pastas.".to_string());
+        }
+    }
+    if cloud.folder.contains("..") {
+        return Err("A pasta remota não pode conter ..".to_string());
+    }
+    let mut config = config::load(&app)?;
+    config.cloud = cloud;
+    config.cloud.keep_versions = config.cloud.keep_versions.clamp(1, 5);
+    config.cloud.folder = config.cloud.folder.trim().trim_matches('/').to_string();
+    if config.cloud.folder.is_empty() {
+        config.cloud.folder = "GameSync".to_string();
+    }
+    config.cloud.remote = config
+        .cloud
+        .remote
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty());
+    config::save(&app, &config)?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn cloud_status(
+    app: AppHandle,
+    game_id: Option<String>,
+) -> Result<crate::saves::rclone::CloudStatus, String> {
+    let config = config::load(&app)?;
+    let game = match game_id {
+        Some(id) => Some(game_by_id(&app, &id)?),
+        None => None,
+    };
+    Ok(crate::saves::rclone::status(
+        &app,
+        &config.cloud,
+        game.as_ref(),
+    ))
+}
+
+#[tauri::command]
+pub fn cloud_sync_game(
+    app: AppHandle,
+    game_id: String,
+    version_id: String,
+    force: bool,
+) -> Result<crate::saves::rclone::CloudStatus, String> {
+    let config = config::load(&app)?;
+    let game = game_by_id(&app, &game_id)?;
+    crate::saves::rclone::upload_version(&app, &config.cloud, &game, &version_id, force)
+}
+
+#[tauri::command]
+pub fn cloud_download_version(
+    app: AppHandle,
+    game_id: String,
+    version_id: String,
+) -> Result<String, String> {
+    let config = config::load(&app)?;
+    let game = game_by_id(&app, &game_id)?;
+    crate::saves::rclone::download_version(&app, &config.cloud, &game, &version_id)
+}
+
+#[tauri::command]
+pub fn cloud_credentials_status() -> crate::saves::rclone::CloudCredentialsStatus {
+    crate::saves::rclone::credentials_status()
+}
+
+#[tauri::command]
+pub fn set_cloud_credentials(
+    credentials: String,
+) -> Result<crate::saves::rclone::CloudCredentialsStatus, String> {
+    if credentials.len() > 128 * 1024 {
+        return Err("O arquivo de configuração do rclone é grande demais.".to_string());
+    }
+    if !credentials.contains('[') || !credentials.to_lowercase().contains("type") {
+        return Err("O conteúdo não parece um rclone.conf válido.".to_string());
+    }
+    crate::security::set_cloud_credentials(credentials.trim())?;
+    Ok(crate::saves::rclone::credentials_status())
+}
+
+#[tauri::command]
+pub fn remove_cloud_credentials() -> Result<crate::saves::rclone::CloudCredentialsStatus, String> {
+    crate::security::delete_cloud_credentials()?;
+    Ok(crate::saves::rclone::credentials_status())
+}

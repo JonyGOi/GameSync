@@ -1,0 +1,418 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+
+use crate::config::CloudConfig;
+use crate::games::Game;
+use crate::saves::{load_index, load_snapshot, save_index, versions_root};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudVersion {
+    pub id: String,
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudCredentialsStatus {
+    pub configured: bool,
+    pub source: Option<String>,
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudStatus {
+    pub available: bool,
+    pub binary: Option<String>,
+    pub version: Option<String>,
+    pub remote: Option<String>,
+    pub configured: bool,
+    pub message: String,
+    pub versions: Vec<CloudVersion>,
+    pub latest_local: Option<String>,
+    pub conflict: bool,
+}
+
+fn binary_candidates(app: &AppHandle, config: &CloudConfig) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(path) = config
+        .rclone_path
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        candidates.push(PathBuf::from(path));
+    }
+    if let Ok(resources) = app.path().resource_dir() {
+        candidates.push(resources.join(if cfg!(windows) {
+            "rclone.exe"
+        } else {
+            "rclone"
+        }));
+        candidates.push(resources.join("bin").join(if cfg!(windows) {
+            "rclone.exe"
+        } else {
+            "rclone"
+        }));
+    }
+    candidates
+}
+
+pub fn locate_binary(app: &AppHandle, config: &CloudConfig) -> Option<PathBuf> {
+    for candidate in binary_candidates(app, config) {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let name = if cfg!(windows) {
+        "rclone.exe"
+    } else {
+        "rclone"
+    };
+    let output = Command::new(name).arg("version").output().ok()?;
+    if output.status.success() {
+        return Some(PathBuf::from(name));
+    }
+    None
+}
+
+fn remote_root(config: &CloudConfig) -> Result<String, String> {
+    let remote = config
+        .remote
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "Configure o remote do rclone, por exemplo gdrive:.".to_string())?;
+    if !remote.contains(':') {
+        return Err(
+            "O remote precisa incluir o nome configurado no rclone (ex.: gdrive:).".to_string(),
+        );
+    }
+    let folder = config.folder.trim().trim_matches('/');
+    let folder = if folder.is_empty() {
+        "GameSync"
+    } else {
+        folder
+    };
+    Ok(format!("{}/{folder}", remote.trim_end_matches('/')))
+}
+
+fn slug(value: &str) -> String {
+    let mut output = String::new();
+    for character in value.chars() {
+        if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+            output.push(character);
+        } else if character == ' ' {
+            output.push('-');
+        }
+    }
+    output.truncate(80);
+    if output.is_empty() {
+        "game".to_string()
+    } else {
+        output
+    }
+}
+
+fn game_remote(config: &CloudConfig, game: &Game) -> Result<String, String> {
+    Ok(format!(
+        "{}/games/{}",
+        remote_root(config)?,
+        slug(&format!("{}-{}", game.name, game.id))
+    ))
+}
+
+fn run(app: &AppHandle, config: &CloudConfig, arguments: &[String]) -> Result<String, String> {
+    let binary = locate_binary(app, config).ok_or_else(|| {
+        "O rclone não foi encontrado. Instale o rclone ou informe o caminho nas configurações."
+            .to_string()
+    })?;
+    let mut command = Command::new(&binary);
+    command.args(arguments);
+    let mut temporary_config: Option<PathBuf> = None;
+    if let Some(path) = config
+        .remote_config_path
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        command.arg("--config").arg(path);
+    } else if let Some(contents) = crate::security::cloud_credentials()? {
+        let path =
+            std::env::temp_dir().join(format!("gamesync-rclone-{}.conf", uuid::Uuid::new_v4()));
+        std::fs::write(&path, contents).map_err(|error| {
+            format!("Não foi possível preparar a configuração temporária do rclone: {error}")
+        })?;
+        command.arg("--config").arg(&path);
+        temporary_config = Some(path);
+    }
+    command.arg("--non-interactive").arg("--stats").arg("0");
+    let output = command.output();
+    if let Some(path) = temporary_config {
+        let _ = std::fs::remove_file(path);
+    }
+    let output = output.map_err(|error| format!("Não foi possível executar o rclone: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !output.status.success() {
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+        return Err(format!("O rclone falhou: {detail}"));
+    }
+    Ok(stdout)
+}
+
+pub fn list_remote_versions(
+    app: &AppHandle,
+    config: &CloudConfig,
+    game: &Game,
+) -> Result<Vec<CloudVersion>, String> {
+    let folder = game_remote(config, game)?;
+    let output = run(
+        app,
+        config,
+        &[
+            "lsf".to_string(),
+            folder,
+            "--dirs-only".to_string(),
+            "--max-depth".to_string(),
+            "1".to_string(),
+        ],
+    )?;
+    let mut versions: Vec<CloudVersion> = output
+        .lines()
+        .map(|line| line.trim().trim_end_matches('/'))
+        .filter(|line| !line.is_empty())
+        .map(|line| CloudVersion {
+            id: line.to_string(),
+            size: None,
+        })
+        .collect();
+    versions.sort_by(|left, right| right.id.cmp(&left.id));
+    Ok(versions)
+}
+
+pub fn versions_to_delete(versions: &[CloudVersion], keep: u8) -> Vec<String> {
+    let keep = usize::from(keep.clamp(1, 5));
+    versions
+        .iter()
+        .skip(keep)
+        .map(|version| version.id.clone())
+        .collect()
+}
+
+pub fn status(app: &AppHandle, config: &CloudConfig, game: Option<&Game>) -> CloudStatus {
+    let Some(binary) = locate_binary(app, config) else {
+        return CloudStatus {
+            available: false,
+            binary: None,
+            version: None,
+            remote: config.remote.clone(),
+            configured: false,
+            message: "rclone não encontrado. Instale o rclone e reinicie o GameSync.".to_string(),
+            versions: Vec::new(),
+            latest_local: None,
+            conflict: false,
+        };
+    };
+    let version = Command::new(&binary)
+        .arg("version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        });
+    let latest_local = game.and_then(|game| {
+        load_index(app)
+            .ok()?
+            .versions
+            .into_iter()
+            .filter(|item| item.game_id == game.id)
+            .map(|item| item.id)
+            .max()
+    });
+    let versions = match game {
+        Some(game) => list_remote_versions(app, config, game).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let credentials = crate::security::cloud_credentials().ok().flatten();
+    let conflict = match (&latest_local, versions.first()) {
+        (Some(local), Some(remote)) => remote.id > *local,
+        _ => false,
+    };
+    CloudStatus {
+        available: true,
+        binary: Some(binary.display().to_string()),
+        version,
+        remote: config.remote.clone(),
+        configured: config
+            .remote
+            .as_deref()
+            .map(|value| value.contains(':'))
+            .unwrap_or(false)
+            && (remote_config_exists(config) || credentials.is_some()),
+        message: if game.is_some() && config.enabled {
+            "Pronto para sincronizar.".to_string()
+        } else {
+            "rclone disponível.".to_string()
+        },
+        versions,
+        latest_local,
+        conflict,
+    }
+}
+
+pub fn upload_version(
+    app: &AppHandle,
+    config: &CloudConfig,
+    game: &Game,
+    version_id: &str,
+    force: bool,
+) -> Result<CloudStatus, String> {
+    if !config.enabled {
+        return Err("Ative a sincronização na nuvem nas configurações.".to_string());
+    }
+    let remote_versions = list_remote_versions(app, config, game)?;
+    let index = load_index(app)?;
+    let local_latest = index
+        .versions
+        .iter()
+        .filter(|version| version.game_id == game.id)
+        .map(|version| version.id.clone())
+        .max();
+    if let (Some(local), Some(remote)) = (&local_latest, remote_versions.first()) {
+        if remote.id > *local && !force {
+            return Err(
+                "Conflito: existe uma versão mais recente na nuvem. Baixe ou force o envio."
+                    .to_string(),
+            );
+        }
+    }
+    let local_dir = versions_root(app)?.join(version_id);
+    if !local_dir.join("snapshot.json").is_file() {
+        return Err("A versão local não foi encontrada.".to_string());
+    }
+    let target = format!("{}/{version_id}", game_remote(config, game)?);
+    run(
+        app,
+        config,
+        &[
+            "copy".to_string(),
+            local_dir.display().to_string(),
+            target,
+            "--create-empty-src-dirs".to_string(),
+        ],
+    )?;
+    let versions = list_remote_versions(app, config, game)?;
+    for old in versions_to_delete(&versions, config.keep_versions) {
+        let path = format!("{}/{}", game_remote(config, game)?, old);
+        let _ = run(
+            app,
+            config,
+            &["purge".to_string(), path, "--rmdirs".to_string()],
+        );
+        log::info!("Versão antiga removida da nuvem: {old}");
+    }
+    Ok(status(app, config, Some(game)))
+}
+
+pub fn download_version(
+    app: &AppHandle,
+    config: &CloudConfig,
+    game: &Game,
+    version_id: &str,
+) -> Result<String, String> {
+    if !version_id
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
+    {
+        return Err("Versão remota inválida.".to_string());
+    }
+    let destination = versions_root(app)?.join(version_id);
+    if destination.exists() {
+        return Err("Esta versão já existe localmente.".to_string());
+    }
+    let source = format!("{}/{version_id}", game_remote(config, game)?);
+    run(
+        app,
+        config,
+        &[
+            "copy".to_string(),
+            source,
+            destination.display().to_string(),
+        ],
+    )?;
+    let record = load_snapshot(app, version_id)?;
+    if record.version.game_id != game.id {
+        let _ = std::fs::remove_dir_all(&destination);
+        return Err("A versão baixada pertence a outro jogo.".to_string());
+    }
+    let mut index = load_index(app)?;
+    if !index
+        .versions
+        .iter()
+        .any(|version| version.id == record.version.id)
+    {
+        index.versions.push(record.version.clone());
+        save_index(app, &index)?;
+    }
+    log::info!("Versão {version_id} baixada da nuvem para {}", game.name);
+    Ok(record.version.id)
+}
+
+pub fn credentials_status() -> CloudCredentialsStatus {
+    let mut configured = false;
+    let mut source = None;
+    if let Ok(Some(_)) = crate::security::cloud_credentials() {
+        configured = true;
+        source = Some("Cofre do sistema".to_string());
+    }
+    CloudCredentialsStatus {
+        configured,
+        source,
+        hint: "Cole o conteúdo do rclone.conf; ele fica no cofre do sistema e nunca é gravado no config.json."
+            .to_string(),
+    }
+}
+
+pub fn remote_config_exists(config: &CloudConfig) -> bool {
+    config
+        .remote_config_path
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(Path::new)
+        .map(Path::exists)
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retention_keeps_newest_versions() {
+        let versions: Vec<CloudVersion> = ["v5", "v4", "v3", "v2", "v1"]
+            .into_iter()
+            .map(|id| CloudVersion {
+                id: id.to_string(),
+                size: None,
+            })
+            .collect();
+        assert_eq!(versions_to_delete(&versions, 5), Vec::<String>::new());
+        assert_eq!(versions_to_delete(&versions, 3), vec!["v2", "v1"]);
+        assert_eq!(versions_to_delete(&versions, 0).len(), 4);
+    }
+
+    #[test]
+    fn slug_is_filesystem_safe() {
+        assert_eq!(slug("Baldur's Gate 3"), "Baldurs-Gate-3");
+        assert_eq!(slug("../../"), "game");
+    }
+}

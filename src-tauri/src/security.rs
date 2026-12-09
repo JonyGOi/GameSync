@@ -1,9 +1,7 @@
 use keyring::Entry;
-use uuid::Uuid;
 
 const SERVICE: &str = "io.gamesync.desktop";
 const STEAMGRIDDB_KEY: &str = "steamgriddb-api-key";
-const CLOUD_PASSWORD: &str = "cloud-archive-password";
 const CLOUD_CREDENTIALS: &str = "cloud-provider-credentials";
 
 fn entry(name: &str) -> Result<Entry, String> {
@@ -54,16 +52,6 @@ pub fn set_steamgriddb_key(key: &str) -> Result<(), String> {
 
 pub fn delete_steamgriddb_key() -> Result<(), String> {
     delete_secret(STEAMGRIDDB_KEY)
-}
-
-pub fn cloud_password() -> Result<String, String> {
-    if let Some(password) = get_secret(CLOUD_PASSWORD)? {
-        return Ok(password);
-    }
-    let password = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    set_secret(CLOUD_PASSWORD, &password)?;
-    log::info!("Uma chave aleatória de criptografia dos saves foi criada no cofre do sistema.");
-    Ok(password)
 }
 
 pub fn cloud_credentials() -> Result<Option<String>, String> {

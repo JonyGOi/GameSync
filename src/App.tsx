@@ -23,6 +23,7 @@ import { EmptyState } from "./components/EmptyState";
 import { SettingsPage } from "./components/SettingsPage";
 import { ArtworkPicker } from "./components/ArtworkPicker";
 import { SteamPage } from "./components/SteamPage";
+import { SaveManager } from "./components/SaveManager";
 import {
   addGamesToSteam,
   addManualFolders,
@@ -88,6 +89,7 @@ export default function App() {
   const [warningsOpen, setWarningsOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [artworkGame, setArtworkGame] = useState<Game | null>(null);
+  const [savesGame, setSavesGame] = useState<Game | null>(null);
   const [gridStatus, setGridStatus] = useState<SteamGridDbStatus | null>(null);
   const [steamStatus, setSteamStatus] = useState<SteamStatus | null>(null);
   const [shortcuts, setShortcuts] = useState<OwnedShortcut[]>([]);
@@ -211,6 +213,8 @@ export default function App() {
   }
 
   function navigate(page: Page) {
+    setSavesGame(null);
+    setSelectedGame(null);
     setPage(page);
     if (page === "steam") {
       setIntegrationBusy(true);
@@ -590,7 +594,19 @@ export default function App() {
         onAddToSteam={(game) => void addToSteam(game)}
         onRemoveFromSteam={(game) => void removeFromSteam(game)}
         onClearArtwork={(game) => void clearArtwork(game)}
+        onManageSaves={(game) => setSavesGame(game)}
       />
+
+      {savesGame && (
+        <SaveManager
+          game={savesGame}
+          config={config}
+          onClose={() => setSavesGame(null)}
+          onConfig={setConfig}
+          onNotify={pushToast}
+          onOpenSettings={() => navigate("settings")}
+        />
+      )}
 
       {artworkGame && (
         <ArtworkPicker

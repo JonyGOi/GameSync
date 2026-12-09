@@ -6,9 +6,18 @@ import type {
   ArtworkGallery,
   ArtworkKind,
   ArtworkSelection,
+  CloudConfig,
+  CloudCredentialsStatus,
+  CloudStatus,
   Game,
+  GameSaves,
+  LauncherId,
+  ManifestStatus,
   MetadataConfig,
   OwnedShortcut,
+  RestoreReport,
+  SaveLocation,
+  SaveVersion,
   ScanReport,
   SteamConfig,
   SteamGridDbGame,
@@ -381,3 +390,334 @@ export async function removeOwnedSteamShortcuts(): Promise<SteamRemoveResult> {
   }
   return invoke<SteamRemoveResult>("remove_owned_steam_shortcuts");
 }
+
+const demoVersionCache = new Map<string, SaveVersion[]>();
+const demoCustomLocations = new Map<string, SaveLocation[]>();
+
+function demoSaveSeed(gameId: string): SaveLocation[] {
+  const game = DEMO_GAMES.find((item) => item.id === gameId) ?? DEMO_GAMES[0];
+  if (game.id === "demo-baldurs") {
+    return [
+      {
+        id: "loc-bg3-appdata",
+        label: "Larian Studios/Baldur's Gate 3",
+        path: "C:\\Users\\Jony\\AppData\\Local\\Larian Studios\\Baldur's Gate 3",
+        kind: "dir",
+        source: "ludusavi",
+        exists: true,
+        selected: true,
+        fileCount: 214,
+        bytes: 48_234_112
+      },
+      {
+        id: "loc-bg3-documents",
+        label: "Documents/Larian Studios",
+        path: "C:\\Users\\Jony\\Documents\\Larian Studios",
+        kind: "dir",
+        source: "ludusavi",
+        exists: true,
+        selected: true,
+        fileCount: 18,
+        bytes: 2_314_240
+      }
+    ];
+  }
+  if (game.steamAppId) {
+    return [
+      {
+        id: `loc-${game.id}-appdata`,
+        label: `${game.name}/saves`,
+        path: `C:\\Users\\Jony\\AppData\\Roaming\\${game.name}\\saves`,
+        kind: "dir",
+        source: "ludusavi",
+        exists: true,
+        selected: true,
+        fileCount: 34,
+        bytes: 8_912_896
+      }
+    ];
+  }
+  return [
+    {
+      id: `loc-${game.id}-custom`,
+      label: `${game.name} (pasta manual)`,
+      path: `${game.installPath}\\save`,
+      kind: "dir",
+      source: "custom",
+      exists: true,
+      selected: true,
+      fileCount: 7,
+      bytes: 524_288
+    }
+  ];
+}
+
+function demoVersionsFor(gameId: string): SaveVersion[] {
+  const cached = demoVersionCache.get(gameId);
+  if (cached) return cached;
+  const game = DEMO_GAMES.find((item) => item.id === gameId) ?? DEMO_GAMES[0];
+  const now = Date.now();
+  const versions: SaveVersion[] = [
+    {
+      id: "20260108-214512-a1b2c3",
+      gameId: game.id,
+      gameName: game.name,
+      createdAt: new Date(now - 86_400_000).toISOString(),
+      label: "Antes de enfrentar o boss",
+      source: "manual",
+      fileCount: 34,
+      bytes: 8_912_896,
+      locations: [`${game.name}/saves`]
+    },
+    {
+      id: "20260106-101030-d4e5f6",
+      gameId: game.id,
+      gameName: game.name,
+      createdAt: new Date(now - 3 * 86_400_000).toISOString(),
+      label: "Sincronização automática",
+      source: "cloud",
+      fileCount: 32,
+      bytes: 8_404_992,
+      locations: [`${game.name}/saves`]
+    }
+  ];
+  demoVersionCache.set(gameId, versions);
+  return versions;
+}
+
+function demoSaves(gameId: string): GameSaves {
+  const game = DEMO_GAMES.find((item) => item.id === gameId) ?? DEMO_GAMES[0];
+  const locations = [...demoSaveSeed(game.id), ...(demoCustomLocations.get(game.id) ?? [])];
+  return {
+    gameId: game.id,
+    gameName: game.name,
+    locations,
+    versions: demoVersionsFor(game.id),
+    manifestStatus: "Manifesto Ludusavi: 45.312 jogos",
+    manifestGame: game.name,
+    manifestHint: null,
+    protonPrefix: game.steamAppId ? `~/.steam/steam/steamapps/compatdata/${game.steamAppId}/pfx` : null
+  };
+}
+
+export async function saveLocations(gameId: string): Promise<GameSaves> {
+  if (!isTauri) {
+    await delay(420);
+    return demoSaves(gameId);
+  }
+  return invoke<GameSaves>("save_locations", { gameId });
+}
+
+export async function createSaveSnapshot(
+  gameId: string,
+  locationIds: string[],
+  label: string
+): Promise<SaveVersion> {
+  if (!isTauri) {
+    await delay(700);
+    const report = demoSaves(gameId);
+    const chosen = report.locations.filter((location) => locationIds.includes(location.id));
+    const version: SaveVersion = {
+      id: `${new Date().toISOString().replace(/[-:T.]/g, "").slice(0, 14)}-demo01`,
+      gameId,
+      gameName: report.gameName,
+      createdAt: new Date().toISOString(),
+      label: label.trim() || "Snapshot manual",
+      source: "manual",
+      fileCount: chosen.reduce((total, location) => total + location.fileCount, 0),
+      bytes: chosen.reduce((total, location) => total + location.bytes, 0),
+      locations: chosen.map((location) => location.label)
+    };
+    demoVersionsFor(gameId).unshift(version);
+    return version;
+  }
+  return invoke<SaveVersion>("create_save_snapshot", { gameId, locationIds, label });
+}
+
+export async function restoreSaveSnapshot(
+  gameId: string,
+  versionId: string,
+  locationIds: string[]
+): Promise<RestoreReport> {
+  if (!isTauri) {
+    await delay(800);
+    const report = demoSaves(gameId);
+    const version = report.versions.find((item) => item.id === versionId);
+    if (!version) throw new Error("Versão não encontrada.");
+    return {
+      files: version.fileCount,
+      bytes: version.bytes,
+      versionId,
+      backupVersion: null
+    };
+  }
+  return invoke<RestoreReport>("restore_save_snapshot", { gameId, versionId, locationIds });
+}
+
+export async function deleteSaveVersion(versionId: string): Promise<void> {
+  if (!isTauri) {
+    await delay(280);
+    for (const [gameId, versions] of demoVersionCache) {
+      demoVersionCache.set(gameId, versions.filter((version) => version.id !== versionId));
+    }
+    return;
+  }
+  await invoke<void>("delete_save_version", { versionId });
+}
+
+export async function addCustomSaveLocation(
+  gameId: string,
+  label: string,
+  path: string
+): Promise<AppConfig> {
+  if (!isTauri) {
+    await delay(260);
+    const list = demoCustomLocations.get(gameId) ?? [];
+    list.push({
+      id: `loc-custom-${list.length + 1}`,
+      label: label.trim() || path.split(/[\\/]/).pop() || "Save personalizado",
+      path,
+      kind: "dir",
+      source: "custom",
+      exists: true,
+      selected: true,
+      fileCount: 5,
+      bytes: 196_608
+    });
+    demoCustomLocations.set(gameId, list);
+    return demoConfig;
+  }
+  return invoke<AppConfig>("add_custom_save_location", { gameId, label, path });
+}
+
+export async function removeCustomSaveLocation(gameId: string, path: string): Promise<AppConfig> {
+  if (!isTauri) {
+    await delay(200);
+    const list = (demoCustomLocations.get(gameId) ?? []).filter((item) => item.path !== path);
+    demoCustomLocations.set(gameId, list);
+    return demoConfig;
+  }
+  return invoke<AppConfig>("remove_custom_save_location", { gameId, path });
+}
+
+export async function setSaveLocationEnabled(locationId: string, enabled: boolean): Promise<AppConfig> {
+  if (!isTauri) {
+    await delay(120);
+    demoConfig.saves.disabledLocations = demoConfig.saves.disabledLocations.filter((id) => id !== locationId);
+    if (!enabled) demoConfig.saves.disabledLocations.push(locationId);
+    return demoConfig;
+  }
+  return invoke<AppConfig>("set_save_location_enabled", { locationId, enabled });
+}
+
+export async function ludusaviStatus(): Promise<ManifestStatus> {
+  if (!isTauri) {
+    return {
+      available: true,
+      path: "C:\\Users\\Jony\\AppData\\Local\\io.gamesync.desktop\\ludusavi\\manifest.yaml",
+      gameCount: 45_312,
+      updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+      size: 8_734_208
+    };
+  }
+  return invoke<ManifestStatus>("ludusavi_status");
+}
+
+export async function refreshLudusaviManifest(): Promise<ManifestStatus> {
+  if (!isTauri) {
+    await delay(1600);
+    return ludusaviStatus();
+  }
+  return invoke<ManifestStatus>("refresh_ludusavi_manifest");
+}
+
+export async function saveCloudSettings(cloud: CloudConfig): Promise<AppConfig> {
+  if (!isTauri) {
+    await delay(260);
+    demoConfig.cloud = cloud;
+    return demoConfig;
+  }
+  return invoke<AppConfig>("save_cloud_settings", { cloud });
+}
+
+function demoCloudStatus(gameId?: string | null): CloudStatus {
+  const versions = gameId
+    ? demoVersionsFor(gameId).map((version) => ({ id: version.id, size: version.bytes }))
+    : [];
+  return {
+    available: true,
+    binary: "C:\\Program Files\\rclone\\rclone.exe",
+    version: "rclone v1.70.3",
+    remote: demoConfig.cloud.remote ?? "gdrive:",
+    configured: true,
+    message: "Pronto para sincronizar.",
+    versions,
+    latestLocal: versions[0]?.id ?? null,
+    conflict: false
+  };
+}
+
+export async function cloudStatus(gameId?: string | null): Promise<CloudStatus> {
+  if (!isTauri) {
+    await delay(480);
+    return demoCloudStatus(gameId);
+  }
+  return invoke<CloudStatus>("cloud_status", { gameId: gameId ?? null });
+}
+
+export async function cloudSyncGame(gameId: string, versionId: string, force = false): Promise<CloudStatus> {
+  if (!isTauri) {
+    await delay(1100);
+    const status = demoCloudStatus(gameId);
+    if (!status.versions.some((version) => version.id === versionId)) {
+      status.versions.unshift({ id: versionId, size: 8_912_896 });
+    }
+    return status;
+  }
+  return invoke<CloudStatus>("cloud_sync_game", { gameId, versionId, force });
+}
+
+export async function cloudDownloadVersion(gameId: string, versionId: string): Promise<string> {
+  if (!isTauri) {
+    await delay(900);
+    return versionId;
+  }
+  return invoke<string>("cloud_download_version", { gameId, versionId });
+}
+
+export async function cloudCredentialsStatus(): Promise<CloudCredentialsStatus> {
+  if (!isTauri) {
+    return { configured: true, source: "Cofre do sistema", hint: "demonstração" };
+  }
+  return invoke<CloudCredentialsStatus>("cloud_credentials_status");
+}
+
+export async function setCloudCredentials(credentials: string): Promise<CloudCredentialsStatus> {
+  if (!isTauri) {
+    await delay(320);
+    return { configured: true, source: "Cofre do sistema", hint: "demonstração" };
+  }
+  return invoke<CloudCredentialsStatus>("set_cloud_credentials", { credentials });
+}
+
+export async function removeCloudCredentials(): Promise<CloudCredentialsStatus> {
+  if (!isTauri) {
+    await delay(220);
+    return { configured: false, source: null, hint: "demonstração" };
+  }
+  return invoke<CloudCredentialsStatus>("remove_cloud_credentials");
+}
+
+
+export async function pickSaveFolder(): Promise<string | null> {
+  if (!isTauri) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selection = await open({
+    directory: true,
+    multiple: false,
+    title: "Escolha a pasta de saves"
+  });
+  if (!selection) return null;
+  return Array.isArray(selection) ? selection[0] ?? null : selection;
+}
+

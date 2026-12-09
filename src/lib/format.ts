@@ -48,3 +48,25 @@ export function parseDimensions(value: string): string[] {
     .map((item) => item.trim().toLowerCase())
     .filter((item) => /^\d{2,5}x\d{2,5}$/.test(item));
 }
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const exponent = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const value = bytes / 1024 ** exponent;
+  const digits = exponent === 0 || value >= 100 ? 0 : 1;
+  return `${value.toFixed(digits).replace(".", ",")} ${units[exponent]}`;
+}
+
+export function formatAbsoluteDate(isoDate: string): string {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return "data desconhecida";
+  return new Intl.DateTimeFormat("pt-BR", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  }).format(date);
+}
+

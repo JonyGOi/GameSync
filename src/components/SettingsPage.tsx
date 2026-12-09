@@ -2,28 +2,58 @@ import { useEffect, useState } from "react";
 import {
   CheckCircle2,
   Cloud,
+  Database,
+  Download,
   Eye,
   FolderPlus,
   FolderX,
+  HardDrive,
   Image,
   KeyRound,
   LoaderCircle,
   MonitorUp,
   PackageOpen,
+  RefreshCw,
   Save,
   ShieldCheck,
   Trash2,
   Wand2
 } from "lucide-react";
-import type { AppConfig, MetadataConfig, SteamConfig, SteamGridDbStatus, SteamStatus } from "../types";
+import type {
+  AppConfig,
+  CloudConfig,
+  CloudCredentialsStatus,
+  CloudStatus,
+  ManifestStatus,
+  MetadataConfig,
+  SteamConfig,
+  SteamGridDbStatus,
+  SteamStatus
+} from "../types";
 import { folderName } from "../lib/format";
 import { parseDimensions } from "../lib/format";
 import {
+  cloudCredentialsStatus,
+  cloudStatus,
+  ludusaviStatus,
+  refreshLudusaviManifest,
+  removeCloudCredentials,
   removeSteamGridDbKey,
+  saveCloudSettings,
   saveMetadataSettings,
   saveSteamSettings,
+  setCloudCredentials,
   setSteamGridDbKey
 } from "../lib/api";
+import { formatAbsoluteDate, formatBytes, pluralize } from "../lib/format";
+
+const CLOUD_PROVIDERS = [
+  { id: "google-drive", label: "Google Drive" },
+  { id: "dropbox", label: "Dropbox" },
+  { id: "onedrive", label: "OneDrive" },
+  { id: "s3", label: "Amazon S3 / compatível" },
+  { id: "webdav", label: "WebDAV / Nextcloud" }
+];
 
 interface SettingsPageProps {
   config: AppConfig | null;
@@ -56,11 +86,99 @@ export function SettingsPage({
   const [savingSteam, setSavingSteam] = useState(false);
   const [metadataForm, setMetadataForm] = useState<MetadataConfig | null>(config?.metadata ?? null);
   const [savingMetadata, setSavingMetadata] = useState(false);
+  const [cloudForm, setCloudForm] = useState<CloudConfig | null>(config?.cloud ?? null);
+  const [savingCloud, setSavingCloud] = useState(false);
+  const [cloudReport, setCloudReport] = useState<CloudStatus | null>(null);
+  const [manifest, setManifest] = useState<ManifestStatus | null>(null);
+  const [manifestBusy, setManifestBusy] = useState(false);
+  const [credentials, setCredentials] = useState<CloudCredentialsStatus | null>(null);
+  const [credentialsDraft, setCredentialsDraft] = useState("");
+  const [savingCredentials, setSavingCredentials] = useState(false);
 
   useEffect(() => {
     if (config?.steam) setSteamForm(config.steam);
     if (config?.metadata) setMetadataForm(config.metadata);
+    if (config?.cloud) setCloudForm(config.cloud);
   }, [config]);
+
+  useEffect(() => {
+    void refreshInfrastructure();
+  }, []);
+
+  async function refreshInfrastructure() {
+    const [manifestState, cloudState, credentialState] = await Promise.all([
+      ludusaviStatus().catch(() => null),
+      cloudStatus().catch(() => null),
+      cloudCredentialsStatus().catch(() => null)
+    ]);
+    if (manifestState) setManifest(manifestState);
+    if (cloudState) setCloudReport(cloudState);
+    if (credentialState) setCredentials(credentialState);
+  }
+
+  async function persistCloud() {
+    if (!cloudForm) return;
+    setSavingCloud(true);
+    try {
+      const updated = await saveCloudSettings({ ...cloudForm, keepVersions: Math.min(5, Math.max(1, cloudForm.keepVersions)) });
+      onConfig(updated);
+      setCloudForm(updated.cloud);
+      setCloudReport(await cloudStatus().catch(() => null));
+      onNotify("success", "Nuvem configurada", "As próximas sincronizações usam estes ajustes.");
+    } catch (reason) {
+      onNotify("error", "Não foi possível salvar a nuvem", typeof reason === "string" ? reason : undefined);
+    } finally {
+      setSavingCloud(false);
+    }
+  }
+
+  async function downloadManifest() {
+    setManifestBusy(true);
+    try {
+      const status = await refreshLudusaviManifest();
+      setManifest(status);
+      onNotify(
+        "success",
+        "Manifesto Ludusavi atualizado",
+        `${pluralize(status.gameCount, "jogo mapeado", "jogos mapeados")} · ${formatBytes(status.size)}`
+      );
+    } catch (reason) {
+      onNotify("error", "Não foi possível baixar o manifesto", typeof reason === "string" ? reason : undefined);
+    } finally {
+      setManifestBusy(false);
+    }
+  }
+
+  async function storeCredentials() {
+    if (credentialsDraft.trim().length < 10) {
+      onNotify("error", "Configuração vazia", "Cole o conteúdo do rclone.conf com pelo menos um remote.");
+      return;
+    }
+    setSavingCredentials(true);
+    try {
+      setCredentials(await setCloudCredentials(credentialsDraft.trim()));
+      setCredentialsDraft("");
+      setCloudReport(await cloudStatus().catch(() => null));
+      onNotify("success", "Credenciais guardadas", "O rclone.conf foi salvo no cofre do sistema.");
+    } catch (reason) {
+      onNotify("error", "Não foi possível guardar", typeof reason === "string" ? reason : undefined);
+    } finally {
+      setSavingCredentials(false);
+    }
+  }
+
+  async function clearCredentials() {
+    if (!window.confirm("Remover as credenciais do rclone do cofre do sistema?")) return;
+    setSavingCredentials(true);
+    try {
+      setCredentials(await removeCloudCredentials());
+      onNotify("success", "Credenciais removidas");
+    } catch (reason) {
+      onNotify("error", "Não foi possível remover", typeof reason === "string" ? reason : undefined);
+    } finally {
+      setSavingCredentials(false);
+    }
+  }
 
   async function storeKey() {
     if (key.trim().length < 16) {
@@ -331,17 +449,149 @@ export function SettingsPage({
           )}
         </section>
 
-        <section className="settings-card is-locked">
+        <section className="settings-card">
+          <div className="settings-card__heading">
+            <span className="settings-icon"><Database size={19} /></span>
+            <div>
+              <h2>Manifesto Ludusavi</h2>
+              <p>Mapeia nomes de jogos para pastas de save no Windows e no Proton.</p>
+            </div>
+            <span className={`stage-tag ${manifest?.available ? "stage-tag--ok" : ""}`}>
+              {manifest?.available ? <><CheckCircle2 size={12} /> {manifest.gameCount.toLocaleString("pt-BR")}</> : "Não baixado"}
+            </span>
+          </div>
+          {manifest?.available ? (
+            <div className="key-status">
+              <span className="key-status__icon"><Database size={17} /></span>
+              <div>
+                <strong>{pluralize(manifest.gameCount, "jogo mapeado", "jogos mapeados")}</strong>
+                <small>{formatBytes(manifest.size)} · {manifest.updatedAt ? `atualizado ${formatAbsoluteDate(manifest.updatedAt)}` : "data desconhecida"}</small>
+              </div>
+            </div>
+          ) : (
+            <div className="folder-empty">
+              <Download size={22} />
+              <p>Nenhum manifesto local.</p>
+            </div>
+          )}
+          <div className="settings-inline-actions">
+            <button type="button" className="button button--primary button--small" onClick={() => void downloadManifest()} disabled={manifestBusy}>
+              {manifestBusy ? <LoaderCircle size={15} className="spin" /> : <Download size={15} />}
+              {manifest?.available ? "Atualizar manifesto" : "Baixar manifesto"}
+            </button>
+            <button type="button" className="icon-button" onClick={() => void refreshInfrastructure()} aria-label="Atualizar status">
+              <RefreshCw size={15} />
+            </button>
+          </div>
+          <p className="settings-hint">
+            Fonte oficial: github.com/mtkennerly/ludusavi-manifest. O arquivo fica no cache local e funciona offline.
+          </p>
+        </section>
+
+        <section className="settings-card settings-card--wide">
           <div className="settings-card__heading">
             <span className="settings-icon"><Cloud size={19} /></span>
             <div>
-              <h2>Sincronização</h2>
-              <p>Google Drive, Dropbox, OneDrive, S3 e WebDAV.</p>
+              <h2>Sincronização com a nuvem</h2>
+              <p>Google Drive, Dropbox, OneDrive, S3 e WebDAV via rclone.</p>
             </div>
-            <span className="stage-tag">Etapa 3</span>
+            <span className={`stage-tag ${cloudReport?.available ? "stage-tag--ok" : ""}`}>
+              {cloudReport?.available ? <><CheckCircle2 size={12} /> rclone pronto</> : "rclone ausente"}
+            </span>
           </div>
+          {cloudForm && (
+            <div className="settings-form settings-form--compact">
+              <label className="check-row">
+                <input type="checkbox" checked={cloudForm.enabled} onChange={(event) => setCloudForm({ ...cloudForm, enabled: event.target.checked })} />
+                <span>Ativar sincronização de saves com a nuvem</span>
+              </label>
+              <div className="settings-field-grid">
+                <label>
+                  <span>Provedor</span>
+                  <select value={cloudForm.provider} onChange={(event) => setCloudForm({ ...cloudForm, provider: event.target.value })}>
+                    {CLOUD_PROVIDERS.map((provider) => <option key={provider.id} value={provider.id}>{provider.label}</option>)}
+                  </select>
+                </label>
+                <label>
+                  <span>Remote do rclone</span>
+                  <input value={cloudForm.remote ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, remote: event.target.value || null })} placeholder="gdrive:" />
+                </label>
+                <label>
+                  <span>Pasta dentro do remote</span>
+                  <input value={cloudForm.folder} onChange={(event) => setCloudForm({ ...cloudForm, folder: event.target.value })} placeholder="GameSync" />
+                </label>
+                <label>
+                  <span>Versões mantidas (1–5)</span>
+                  <input type="number" min={1} max={5} value={cloudForm.keepVersions} onChange={(event) => setCloudForm({ ...cloudForm, keepVersions: Number(event.target.value) || 1 })} />
+                </label>
+                <label>
+                  <span>Caminho do rclone (opcional)</span>
+                  <input value={cloudForm.rclonePath ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, rclonePath: event.target.value || null })} placeholder="Detectar no PATH" />
+                </label>
+                <label>
+                  <span>rclone.conf externo (opcional)</span>
+                  <input value={cloudForm.remoteConfigPath ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, remoteConfigPath: event.target.value || null })} placeholder="Usar credenciais do cofre" />
+                </label>
+              </div>
+              <label className="check-row">
+                <input type="checkbox" checked={cloudForm.autoSync} onChange={(event) => setCloudForm({ ...cloudForm, autoSync: event.target.checked })} />
+                <span>Sincronizar automaticamente ao criar um snapshot</span>
+              </label>
+              <div className="settings-inline-actions">
+                <button type="button" className="button button--primary button--small" onClick={() => void persistCloud()} disabled={savingCloud}>
+                  {savingCloud ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}
+                  Guardar nuvem
+                </button>
+                <span className="cloud-runtime">
+                  <HardDrive size={13} />
+                  {cloudReport?.version ?? cloudReport?.message ?? "Verificando rclone…"}
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="settings-divider" />
+
+          <div className="settings-subheading">
+            <div>
+              <h3>Credenciais do rclone</h3>
+              <p>O conteúdo de rclone.conf é guardado no cofre do sistema, nunca no config.json.</p>
+            </div>
+            <span className={`stage-tag ${credentials?.configured ? "stage-tag--ok" : ""}`}>
+              {credentials?.configured ? <><ShieldCheck size={12} /> No cofre</> : "Não configuradas"}
+            </span>
+          </div>
+          {credentials?.configured ? (
+            <div className="key-status">
+              <span className="key-status__icon"><KeyRound size={17} /></span>
+              <div>
+                <strong>Credenciais guardadas</strong>
+                <small>{credentials.source ?? "Cofre do sistema"} · remotes disponíveis para o rclone</small>
+              </div>
+              <button type="button" className="icon-button icon-button--danger" onClick={() => void clearCredentials()} disabled={savingCredentials} aria-label="Remover credenciais">
+                {savingCredentials ? <LoaderCircle size={15} className="spin" /> : <Trash2 size={15} />}
+              </button>
+            </div>
+          ) : (
+            <div className="settings-form">
+              <label>
+                <span>Conteúdo do rclone.conf</span>
+                <textarea
+                  rows={5}
+                  value={credentialsDraft}
+                  onChange={(event) => setCredentialsDraft(event.target.value)}
+                  placeholder="[gdrive]\ntype = drive\nscope = drive\ntoken = { ... }"
+                  spellCheck={false}
+                />
+              </label>
+              <button type="button" className="button button--primary button--small" onClick={() => void storeCredentials()} disabled={savingCredentials || !credentialsDraft.trim()}>
+                {savingCredentials ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}
+                Validar e guardar
+              </button>
+            </div>
+          )}
           <p className="settings-hint">
-            O rclone será embutido no app com login guiado e criptografia dos saves.
+            Gere o arquivo com <strong>rclone config</strong> em qualquer máquina. No Linux, instale o rclone pelo gerenciador de pacotes; no Windows, o app procura no PATH e na pasta de recursos.
           </p>
         </section>
 
