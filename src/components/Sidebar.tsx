@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { Brand } from "./Brand";
 
-export type Page = "library" | "settings";
+export type Page = "library" | "steam" | "settings";
 
 interface SidebarProps {
   page: Page;
@@ -33,10 +33,13 @@ export function Sidebar({ page, onNavigate, gameCount }: SidebarProps) {
           <span className="nav-count">{gameCount}</span>
         </button>
 
-        <button type="button" className="nav-item is-future" disabled>
+        <button
+          type="button"
+          className={`nav-item ${page === "steam" ? "is-active" : ""}`}
+          onClick={() => onNavigate("steam")}
+        >
           <Gamepad2 size={18} />
           <span>Atalhos Steam</span>
-          <span className="nav-soon">Etapa 2</span>
         </button>
 
         <button type="button" className="nav-item is-future" disabled>
@@ -57,12 +60,12 @@ export function Sidebar({ page, onNavigate, gameCount }: SidebarProps) {
       <div className="build-card">
         <div className="build-card__top">
           <span className="build-icon"><Sparkles size={15} /></span>
-          <span>Etapa 1 de 6</span>
+          <span>Etapa 2 de 6</span>
         </div>
-        <strong>Biblioteca conectada</strong>
-        <p>Detectando jogos de 10 launchers e pastas manuais.</p>
+        <strong>Artes e atalhos</strong>
+        <p>SteamGridDB, capas na grade e suporte a Proton.</p>
         <div className="build-progress">
-          <span style={{ width: "16.6%" }} />
+          <span style={{ width: "33.3%" }} />
         </div>
       </div>
 
@@ -74,7 +77,7 @@ export function Sidebar({ page, onNavigate, gameCount }: SidebarProps) {
         <Settings2 size={18} />
         <span>Configurações</span>
       </button>
-      <div className="sidebar-version">GameSync v0.1.0</div>
+      <div className="sidebar-version">GameSync v0.2.0</div>
     </aside>
   );
 }

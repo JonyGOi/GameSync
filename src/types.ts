@@ -11,6 +11,8 @@ export type LauncherId =
   | "itch"
   | "manual";
 
+export type ArtworkKind = "grid" | "hero" | "logo" | "icon";
+
 export interface Game {
   id: string;
   name: string;
@@ -22,6 +24,11 @@ export interface Game {
   externalId: string | null;
   steamAppId: number | null;
   manual: boolean;
+  sgdbGameId: number | null;
+  localCover: string | null;
+  localHero: string | null;
+  localLogo: string | null;
+  localIcon: string | null;
 }
 
 export interface ScanWarning {
@@ -36,9 +43,166 @@ export interface ScanReport {
   manualFolders: string[];
 }
 
+export interface ArtworkFilters {
+  dimensions: string[];
+  styles: string[];
+  mimes: string[];
+  nsfw: boolean;
+  humor: boolean;
+  epilepsy: boolean;
+}
+
+export interface GameArtwork {
+  sgdbGameId: number | null;
+  grid: string | null;
+  hero: string | null;
+  logo: string | null;
+  icon: string | null;
+  selected: Record<string, string>;
+  updatedAt: string | null;
+}
+
+export interface MetadataConfig {
+  autoApplyBest: boolean;
+  grid: ArtworkFilters;
+  hero: ArtworkFilters;
+  logo: ArtworkFilters;
+  icon: ArtworkFilters;
+  customArtwork: Record<string, GameArtwork>;
+}
+
+export interface SteamConfig {
+  steamPath: string | null;
+  userId: string | null;
+  protonEnabled: boolean;
+  protonTool: string;
+  copyArtwork: boolean;
+  backupBeforeWrite: boolean;
+}
+
+export interface CustomSaveLocation {
+  id: string;
+  label: string;
+  path: string;
+  kind: string;
+}
+
+export interface SavesConfig {
+  ludusaviManifest: string | null;
+  customLocations: Record<string, CustomSaveLocation[]>;
+  disabledLocations: string[];
+  backupBeforeRestore: boolean;
+}
+
+export interface CloudConfig {
+  enabled: boolean;
+  provider: string;
+  remote: string | null;
+  folder: string;
+  rclonePath: string | null;
+  remoteConfigPath: string | null;
+  keepVersions: number;
+  autoSync: boolean;
+}
+
+export interface ArchiveConfig {
+  backupDirectory: string | null;
+}
+
 export interface AppConfig {
   schemaVersion: number;
   manualFolders: string[];
+  metadata: MetadataConfig;
+  steam: SteamConfig;
+  saves: SavesConfig;
+  cloud: CloudConfig;
+  archive: ArchiveConfig;
+}
+
+export interface SteamGridDbStatus {
+  configured: boolean;
+  hint: string | null;
+}
+
+export interface SteamGridDbGame {
+  id: number;
+  name: string;
+  releaseDate: number | null;
+  verified: boolean;
+  types: string[];
+  steamAppId: number | null;
+}
+
+export interface ArtworkAsset {
+  id: number;
+  url: string;
+  thumb: string;
+  width: number;
+  height: number;
+  style: string;
+  mime: string;
+  author: string;
+  score: number;
+  upvotes: number;
+  downvotes: number;
+  nsfw: boolean;
+  humor: boolean;
+  epilepsy: boolean;
+  language: string;
+}
+
+export interface ArtworkGallery {
+  sgdbGameId: number;
+  gameName: string;
+  steamAppId: number | null;
+  grid: ArtworkAsset[];
+  hero: ArtworkAsset[];
+  logo: ArtworkAsset[];
+  icon: ArtworkAsset[];
+}
+
+export interface ArtworkSelection {
+  assetType: ArtworkKind;
+  imageId: number;
+  url: string;
+}
+
+export interface AppliedArtwork {
+  sgdbGameId: number;
+  artwork: GameArtwork;
+}
+
+export interface SteamStatus {
+  steamFound: boolean;
+  steamPath: string | null;
+  userId: string | null;
+  shortcutsPath: string | null;
+  shortcutCount: number;
+  ownedCount: number;
+}
+
+export interface OwnedShortcut {
+  appid: number;
+  appName: string;
+  gameId: string;
+  exe: string;
+  proton: boolean;
+}
+
+export interface SteamWriteResult {
+  added: number;
+  updated: number;
+  skipped: number;
+  shortcutsPath: string;
+  backupPath: string | null;
+  artworkCopied: string[];
+  compatibilityBackup: string | null;
+}
+
+export interface SteamRemoveResult {
+  removed: number;
+  shortcutsPath: string;
+  backupPath: string | null;
 }
 
 export interface LauncherInfo {
@@ -71,4 +235,50 @@ export function launcherInfo(id: LauncherId): LauncherInfo {
       color: "#b8f35a"
     }
   );
+}
+
+export function emptyArtworkFilters(): ArtworkFilters {
+  return {
+    dimensions: [],
+    styles: [],
+    mimes: ["image/png", "image/jpeg", "image/webp"],
+    nsfw: false,
+    humor: false,
+    epilepsy: false
+  };
+}
+
+export function defaultConfig(): AppConfig {
+  return {
+    schemaVersion: 2,
+    manualFolders: [],
+    metadata: {
+      autoApplyBest: false,
+      grid: { ...emptyArtworkFilters(), dimensions: ["600x900"], styles: ["alternate", "no_logo", "material", "blur"] },
+      hero: { ...emptyArtworkFilters(), dimensions: ["1920x620"], styles: ["alternate", "blur", "material"] },
+      logo: { ...emptyArtworkFilters(), dimensions: ["1600x620"] },
+      icon: { ...emptyArtworkFilters(), dimensions: ["512x512", "256x256"] },
+      customArtwork: {}
+    },
+    steam: {
+      steamPath: null,
+      userId: null,
+      protonEnabled: true,
+      protonTool: "proton_experimental",
+      copyArtwork: true,
+      backupBeforeWrite: true
+    },
+    saves: { ludusaviManifest: null, customLocations: {}, disabledLocations: [], backupBeforeRestore: true },
+    cloud: {
+      enabled: false,
+      provider: "webdav",
+      remote: null,
+      folder: "GameSync",
+      rclonePath: null,
+      remoteConfigPath: null,
+      keepVersions: 5,
+      autoSync: false
+    },
+    archive: { backupDirectory: null }
+  };
 }

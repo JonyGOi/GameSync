@@ -1,0 +1,964 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::Serialize;
+
+use crate::config::AppConfig;
+use crate::games::scanners::steam;
+use crate::games::{Game, Launcher};
+
+const MARKER: &str = "gamesync:";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BinValue {
+    Map(Vec<(String, BinValue)>),
+    String(String),
+    Int(i32),
+    UInt64(u64),
+    Float(f32),
+}
+
+impl BinValue {
+    fn get(&self, key: &str) -> Option<&BinValue> {
+        self.as_map()?
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, value)| value)
+    }
+
+    fn as_map(&self) -> Option<&[(String, BinValue)]> {
+        match self {
+            Self::Map(entries) => Some(entries),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            Self::Int(value) => Some(i64::from(*value)),
+            Self::UInt64(value) => Some(*value as i64),
+            _ => None,
+        }
+    }
+}
+
+fn read_c_string(bytes: &[u8], position: &mut usize) -> Result<String, String> {
+    let start = *position;
+    while *position < bytes.len() && bytes[*position] != 0 {
+        *position += 1;
+    }
+    if *position >= bytes.len() {
+        return Err("String binária sem terminador.".to_string());
+    }
+    let value = std::str::from_utf8(&bytes[start..*position])
+        .map_err(|_| "String binária não é UTF-8 válida.".to_string())?
+        .to_string();
+    *position += 1;
+    Ok(value)
+}
+
+fn read_i32(bytes: &[u8], position: &mut usize) -> Result<i32, String> {
+    let end = position.saturating_add(4);
+    let values = bytes
+        .get(*position..end)
+        .ok_or_else(|| "Inteiro truncado no arquivo binário.".to_string())?;
+    *position = end;
+    Ok(i32::from_le_bytes([
+        values[0], values[1], values[2], values[3],
+    ]))
+}
+
+fn read_u64(bytes: &[u8], position: &mut usize) -> Result<u64, String> {
+    let end = position.saturating_add(8);
+    let values = bytes
+        .get(*position..end)
+        .ok_or_else(|| "Inteiro de 64 bits truncado.".to_string())?;
+    *position = end;
+    Ok(u64::from_le_bytes([
+        values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7],
+    ]))
+}
+
+fn parse_map(
+    bytes: &[u8],
+    position: &mut usize,
+    depth: usize,
+) -> Result<Vec<(String, BinValue)>, String> {
+    if depth > 32 {
+        return Err("Bloco binário aninhado demais.".to_string());
+    }
+    let mut entries = Vec::new();
+    while *position < bytes.len() {
+        let kind = bytes[*position];
+        *position += 1;
+        match kind {
+            0x08 => return Ok(entries),
+            0x00 => {
+                let key = read_c_string(bytes, position)?;
+                let value = parse_map(bytes, position, depth + 1)?;
+                entries.push((key, BinValue::Map(value)));
+            }
+            0x01 => {
+                let key = read_c_string(bytes, position)?;
+                let value = read_c_string(bytes, position)?;
+                entries.push((key, BinValue::String(value)));
+            }
+            0x02 => {
+                let key = read_c_string(bytes, position)?;
+                entries.push((key, BinValue::Int(read_i32(bytes, position)?)));
+            }
+            0x03 => {
+                let key = read_c_string(bytes, position)?;
+                let raw = read_i32(bytes, position)?;
+                entries.push((key, BinValue::Float(f32::from_bits(raw as u32))));
+            }
+            0x07 => {
+                let key = read_c_string(bytes, position)?;
+                entries.push((key, BinValue::UInt64(read_u64(bytes, position)?)));
+            }
+            other => {
+                return Err(format!("Tipo binário desconhecido 0x{other:02x}."));
+            }
+        }
+    }
+    if depth == 0 {
+        return Ok(entries);
+    }
+    Err("Arquivo binário sem marcador de fim.".to_string())
+}
+
+fn write_c_string(out: &mut Vec<u8>, value: &str) -> Result<(), String> {
+    if value.contains('\0') {
+        return Err("Texto contém byte nulo.".to_string());
+    }
+    out.extend_from_slice(value.as_bytes());
+    out.push(0);
+    Ok(())
+}
+
+fn write_map(out: &mut Vec<u8>, entries: &[(String, BinValue)]) -> Result<(), String> {
+    for (key, value) in entries {
+        match value {
+            BinValue::Map(children) => {
+                out.push(0x00);
+                write_c_string(out, key)?;
+                write_map(out, children)?;
+                out.push(0x08);
+            }
+            BinValue::String(text) => {
+                out.push(0x01);
+                write_c_string(out, key)?;
+                write_c_string(out, text)?;
+            }
+            BinValue::Int(number) => {
+                out.push(0x02);
+                write_c_string(out, key)?;
+                out.extend_from_slice(&number.to_le_bytes());
+            }
+            BinValue::UInt64(number) => {
+                out.push(0x07);
+                write_c_string(out, key)?;
+                out.extend_from_slice(&number.to_le_bytes());
+            }
+            BinValue::Float(number) => {
+                out.push(0x03);
+                write_c_string(out, key)?;
+                out.extend_from_slice(&number.to_bits().to_le_bytes());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn parse_shortcuts(bytes: &[u8]) -> Result<Vec<(String, BinValue)>, String> {
+    let mut position = 0;
+    let root = parse_map(bytes, &mut position, 0)?;
+    if position != bytes.len() {
+        return Err("Dados extras depois do fim do shortcuts.vdf.".to_string());
+    }
+    let shortcuts = root
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("shortcuts"))
+        .and_then(|(_, value)| value.as_map())
+        .unwrap_or(&[]);
+    Ok(shortcuts.to_vec())
+}
+
+pub fn serialize_shortcuts(entries: &[(String, BinValue)]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    write_map(
+        &mut out,
+        &[("shortcuts".to_string(), BinValue::Map(entries.to_vec()))],
+    )?;
+    Ok(out)
+}
+
+fn signed_app_id(exe: &str, name: &str) -> i32 {
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(exe.as_bytes());
+    hasher.update(name.as_bytes());
+    (hasher.finalize() | 0x8000_0000) as i32
+}
+
+fn marker(game: &Game) -> String {
+    format!("{MARKER}{}", game.id)
+}
+
+fn entry_string(entry: &(String, BinValue), key: &str) -> Option<String> {
+    entry
+        .1
+        .get(key)
+        .and_then(BinValue::as_str)
+        .map(str::to_string)
+}
+
+fn entry_int(entry: &(String, BinValue), key: &str) -> Option<i32> {
+    entry
+        .1
+        .get(key)
+        .and_then(BinValue::as_i64)
+        .map(|value| value as i32)
+}
+
+fn escape_option_path(path: &str) -> String {
+    path.replace('\'', "\\'")
+}
+
+fn find_executable(game: &Game, allow_proton: bool) -> Option<PathBuf> {
+    if let Some(executable) = &game.executable {
+        let candidate = PathBuf::from(executable);
+        let resolved = if candidate.is_absolute() {
+            candidate
+        } else {
+            Path::new(&game.install_path).join(candidate)
+        };
+        if resolved.is_file() {
+            return Some(resolved);
+        }
+    }
+    let root = Path::new(&game.install_path);
+    if !root.is_dir() {
+        return None;
+    }
+    let mut candidates = walkdir::WalkDir::new(root)
+        .max_depth(3)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            let executable = if cfg!(windows) {
+                name.ends_with(".exe")
+            } else if allow_proton {
+                name.ends_with(".exe")
+            } else {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    entry
+                        .metadata()
+                        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+                        .unwrap_or(false)
+                        && !name.ends_with(".so")
+                }
+                #[cfg(not(unix))]
+                {
+                    false
+                }
+            };
+            executable
+                && !name.contains("unins")
+                && !name.contains("crashhandler")
+                && !name.contains("unitycrash")
+                && !name.ends_with(".dll")
+                && !name.ends_with(".so")
+        })
+        .map(|entry| entry.into_path())
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|path| {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        let score = if name.contains("launcher") {
+            10
+        } else if name == "game.exe" {
+            0
+        } else {
+            2
+        };
+        (score, name.len(), path.to_string_lossy().to_string())
+    });
+    candidates.into_iter().next()
+}
+
+fn steam_root(config: &AppConfig) -> Option<PathBuf> {
+    if let Some(path) = &config.steam.steam_path {
+        let candidate = PathBuf::from(path);
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    steam::steam_roots().into_iter().next()
+}
+
+fn active_user(root: &Path, configured: Option<&str>) -> Option<String> {
+    if let Some(user) = configured.filter(|value| !value.trim().is_empty()) {
+        if root.join("userdata").join(user).is_dir() {
+            return Some(user.to_string());
+        }
+    }
+    let path = root.join("config/loginusers.vdf");
+    if let Ok(contents) = fs::read_to_string(path) {
+        if let Ok(document) = crate::games::vdf::parse(&contents) {
+            if let Some(users) = document.get("users").and_then(|value| value.as_map()) {
+                let mut ids = users
+                    .keys()
+                    .filter(|key| key.chars().all(|c| c.is_ascii_digit()));
+                let most_recent = users.iter().find_map(|(id, value)| {
+                    let recent = value.get("MostRecent").and_then(|value| value.as_str());
+                    if recent == Some("1") {
+                        Some(id.clone())
+                    } else {
+                        None
+                    }
+                });
+                if let Some(id) = most_recent {
+                    return Some(id);
+                }
+                if let Some(id) = ids.next() {
+                    return Some(id.clone());
+                }
+            }
+        }
+    }
+    fs::read_dir(root.join("userdata"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().join("config/shortcuts.vdf").exists())
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .find(|name| name.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn compat_tool_block(appid: i32, tool: &str) -> String {
+    format!(
+        "\n\t\t\t\t\t\"{appid}\"\n\t\t\t\t\t{{\n\t\t\t\t\t\t\"name\"\t\t\"{tool}\"\n\t\t\t\t\t\t\"config\"\t\t\"\"\n\t\t\t\t\t\t\"Priority\"\t\t\"250\"\n\t\t\t\t\t}}"
+    )
+}
+
+fn find_matching_brace(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, character) in text.char_indices().skip_while(|(index, _)| *index < open) {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match character {
+            '"' => quoted = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn ensure_compat_mapping(text: &str, appid: i32, tool: &str) -> Result<String, String> {
+    let map_start = text
+        .find("\"CompatToolMapping\"")
+        .ok_or_else(|| "CompatToolMapping não existe no config.vdf.".to_string())?;
+    let open = text[map_start..]
+        .find('{')
+        .map(|offset| map_start + offset)
+        .ok_or_else(|| "CompatToolMapping inválido.".to_string())?;
+    let close = find_matching_brace(text, open)
+        .ok_or_else(|| "CompatToolMapping sem fechamento.".to_string())?;
+    let section = &text[open + 1..close];
+    let needle = format!("\"{appid}\"");
+    if section.contains(&needle) {
+        return Ok(text.to_string());
+    }
+    let block = compat_tool_block(appid, tool);
+    let mut result = String::with_capacity(text.len() + block.len());
+    result.push_str(&text[..close]);
+    result.push_str(&block);
+    result.push('\n');
+    result.push_str(&text[close..]);
+    Ok(result)
+}
+
+fn backup_file(path: &Path) -> Option<PathBuf> {
+    if !path.exists() {
+        return None;
+    }
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let backup = path.with_file_name(format!(
+        "{}.gamesync-{stamp}.bak",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    fs::copy(path, &backup).ok()?;
+    Some(backup)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Não foi possível criar a pasta da Steam: {error}"))?;
+    }
+    let temporary = path.with_extension("vdf.tmp");
+    fs::write(&temporary, bytes)
+        .map_err(|error| format!("Não foi possível gravar o shortcuts.vdf: {error}"))?;
+    fs::rename(&temporary, path)
+        .map_err(|error| format!("Não foi possível concluir o shortcuts.vdf: {error}"))?;
+    Ok(())
+}
+
+fn write_compat_mapping(
+    root: &Path,
+    appid: i32,
+    tool: &str,
+    backup: bool,
+) -> Result<Option<PathBuf>, String> {
+    let path = root.join("config/config.vdf");
+    if !path.exists() {
+        return Err("config.vdf da Steam não foi encontrado.".to_string());
+    }
+    let contents = fs::read_to_string(&path)
+        .map_err(|error| format!("Não foi possível ler o config.vdf: {error}"))?;
+    let updated = ensure_compat_mapping(&contents, appid, tool)?;
+    if updated == contents {
+        return Ok(None);
+    }
+    let backup_path = if backup { backup_file(&path) } else { None };
+    atomic_write(&path, updated.as_bytes())?;
+    log::info!("Mapeamento Proton {tool} adicionado para o appid {appid}.");
+    Ok(backup_path)
+}
+
+fn copy_artwork(
+    game: &Game,
+    root: &Path,
+    user: &str,
+    appid: i32,
+    config: &AppConfig,
+) -> Vec<String> {
+    if !config.steam.copy_artwork {
+        return Vec::new();
+    }
+    let Some(artwork) = config.metadata.custom_artwork.get(&game.id) else {
+        return Vec::new();
+    };
+    let grid = root.join("userdata").join(user).join("config/grid");
+    if fs::create_dir_all(&grid).is_err() {
+        return Vec::new();
+    }
+    let id = (appid as u32).to_string();
+    let mut copied = Vec::new();
+    for (kind, path) in [
+        ("", artwork.grid.as_ref()),
+        ("_hero", artwork.hero.as_ref()),
+        ("_logo", artwork.logo.as_ref()),
+        ("_icon", artwork.icon.as_ref()),
+    ] {
+        let Some(path) = path else { continue };
+        let source = Path::new(path);
+        if !source.is_file() {
+            continue;
+        }
+        let extension = source
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("png");
+        let destination = grid.join(format!("{id}{kind}.{extension}"));
+        if fs::copy(source, &destination).is_ok() {
+            copied.push(destination.display().to_string());
+        }
+    }
+    copied
+}
+
+fn shortcut_entry(
+    game: &Game,
+    executable: &Path,
+    appid: i32,
+    proton: bool,
+    steam_root: &Path,
+    config: &AppConfig,
+) -> (String, BinValue) {
+    let exe = executable.display().to_string();
+    let start_dir = game.install_path.clone();
+    let launch_options = if proton {
+        let compat = steam_root
+            .join("steamapps")
+            .join("compatdata")
+            .join(appid.to_string());
+        let compat = compat.display().to_string().replace('\\', "/");
+        let root = steam_root.display().to_string().replace('\\', "/");
+        format!(
+            "STEAM_COMPAT_DATA_PATH=\"{}\" STEAM_COMPAT_CLIENT_INSTALL_PATH=\"{}\" %command%",
+            escape_option_path(&compat),
+            escape_option_path(&root)
+        )
+    } else {
+        String::new()
+    };
+    let entries = vec![
+        ("appid".to_string(), BinValue::Int(appid)),
+        ("AppName".to_string(), BinValue::String(game.name.clone())),
+        ("Exe".to_string(), BinValue::String(exe.clone())),
+        ("StartDir".to_string(), BinValue::String(start_dir)),
+        ("icon".to_string(), BinValue::String(exe)),
+        ("ShortcutPath".to_string(), BinValue::String(String::new())),
+        (
+            "LaunchOptions".to_string(),
+            BinValue::String(launch_options),
+        ),
+        ("IsHidden".to_string(), BinValue::Int(0)),
+        ("AllowDesktopConfig".to_string(), BinValue::Int(1)),
+        ("AllowOverlay".to_string(), BinValue::Int(1)),
+        ("OpenVR".to_string(), BinValue::Int(0)),
+        ("Devkit".to_string(), BinValue::Int(0)),
+        ("DevkitGameID".to_string(), BinValue::String(marker(game))),
+        ("DevkitOverrideAppID".to_string(), BinValue::Int(0)),
+        ("LastPlayTime".to_string(), BinValue::UInt64(0)),
+        ("FlatpakAppID".to_string(), BinValue::String(String::new())),
+        (
+            "tags".to_string(),
+            BinValue::Map(vec![(
+                "0".to_string(),
+                BinValue::String("gamesync".to_string()),
+            )]),
+        ),
+    ];
+    let _ = config;
+    (game.name.clone(), BinValue::Map(entries))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamStatus {
+    pub steam_found: bool,
+    pub steam_path: Option<String>,
+    pub user_id: Option<String>,
+    pub shortcuts_path: Option<String>,
+    pub shortcut_count: usize,
+    pub owned_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedShortcut {
+    pub appid: i32,
+    pub app_name: String,
+    pub game_id: String,
+    pub exe: String,
+    pub proton: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamWriteResult {
+    pub added: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    pub shortcuts_path: String,
+    pub backup_path: Option<String>,
+    pub artwork_copied: Vec<String>,
+    pub compatibility_backup: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamRemoveResult {
+    pub removed: usize,
+    pub shortcuts_path: String,
+    pub backup_path: Option<String>,
+}
+
+fn context(config: &AppConfig) -> Result<(PathBuf, String, PathBuf), String> {
+    let root = steam_root(config).ok_or_else(|| {
+        "A instalação da Steam não foi encontrada. Informe o caminho nas configurações.".to_string()
+    })?;
+    let user = active_user(&root, config.steam.user_id.as_deref())
+        .ok_or_else(|| "Nenhum perfil da Steam foi encontrado.".to_string())?;
+    let path = root
+        .join("userdata")
+        .join(&user)
+        .join("config/shortcuts.vdf");
+    Ok((root, user, path))
+}
+
+fn read_entries(path: &Path) -> Result<Vec<(String, BinValue)>, String> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let bytes =
+        fs::read(path).map_err(|error| format!("Não foi possível ler o shortcuts.vdf: {error}"))?;
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    parse_shortcuts(&bytes).map_err(|error| format!("shortcuts.vdf inválido: {error}"))
+}
+
+pub fn status(app_config: &AppConfig) -> SteamStatus {
+    let Some(root) = steam_root(app_config) else {
+        return SteamStatus {
+            steam_found: false,
+            steam_path: None,
+            user_id: None,
+            shortcuts_path: None,
+            shortcut_count: 0,
+            owned_count: 0,
+        };
+    };
+    let user = active_user(&root, app_config.steam.user_id.as_deref());
+    let path = user.as_ref().map(|user| {
+        root.join("userdata")
+            .join(user)
+            .join("config/shortcuts.vdf")
+    });
+    let entries = path
+        .as_ref()
+        .and_then(|path| read_entries(path).ok())
+        .unwrap_or_default();
+    let owned = entries
+        .iter()
+        .filter(|entry| {
+            entry_string(entry, "DevkitGameID").is_some_and(|value| value.starts_with(MARKER))
+        })
+        .count();
+    SteamStatus {
+        steam_found: true,
+        steam_path: Some(root.display().to_string()),
+        user_id: user,
+        shortcuts_path: path.map(|path| path.display().to_string()),
+        shortcut_count: entries.len(),
+        owned_count: owned,
+    }
+}
+
+pub fn list_owned(app_config: &AppConfig) -> Result<Vec<OwnedShortcut>, String> {
+    let (_, _, path) = context(app_config)?;
+    let entries = read_entries(&path)?;
+    Ok(entries
+        .iter()
+        .filter_map(|entry| {
+            let game_id = entry_string(entry, "DevkitGameID")?;
+            if !game_id.starts_with(MARKER) {
+                return None;
+            }
+            Some(OwnedShortcut {
+                appid: entry_int(entry, "appid").unwrap_or_default(),
+                app_name: entry_string(entry, "AppName").unwrap_or_default(),
+                game_id: game_id.trim_start_matches(MARKER).to_string(),
+                exe: entry_string(entry, "Exe").unwrap_or_default(),
+                proton: entry_string(entry, "LaunchOptions")
+                    .is_some_and(|value| value.contains("STEAM_COMPAT_DATA_PATH")),
+            })
+        })
+        .collect())
+}
+
+pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteResult, String> {
+    if games.is_empty() {
+        return Err("Nenhum jogo foi selecionado.".to_string());
+    }
+    let (root, user, path) = context(app_config)?;
+    let mut entries = read_entries(&path)?;
+    let backup_path = if app_config.steam.backup_before_write {
+        backup_file(&path)
+    } else {
+        None
+    };
+    let mut added = 0;
+    let mut updated = 0;
+    let mut skipped = 0;
+    let mut artwork_copied = Vec::new();
+    let mut compatibility_backup = None;
+    for game in games {
+        if game.launcher == Launcher::Steam {
+            skipped += 1;
+            continue;
+        }
+        let proton = !cfg!(windows) && app_config.steam.proton_enabled;
+        let Some(executable) = find_executable(game, proton) else {
+            log::warn!(
+                "Executável não encontrado para {}; atalho ignorado.",
+                game.name
+            );
+            skipped += 1;
+            continue;
+        };
+        let appid = signed_app_id(&executable.display().to_string(), &game.name);
+        let marker = marker(game);
+        let existing = entries.iter().position(|entry| {
+            entry_string(entry, "DevkitGameID").as_deref() == Some(marker.as_str())
+                || (entry_int(entry, "appid") == Some(appid)
+                    && entry_string(entry, "AppName")
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&game.name)))
+        });
+        let (_, shortcut) = shortcut_entry(game, &executable, appid, proton, &root, app_config);
+        if let Some(index) = existing {
+            entries[index].1 = shortcut;
+            updated += 1;
+        } else {
+            entries.push((entries.len().to_string(), shortcut));
+            added += 1;
+        }
+        artwork_copied.extend(copy_artwork(game, &root, &user, appid, app_config));
+        if proton {
+            let compat = root
+                .join("steamapps")
+                .join("compatdata")
+                .join(appid.to_string());
+            let _ = fs::create_dir_all(&compat);
+            compatibility_backup = compatibility_backup.or_else(|| {
+                write_compat_mapping(
+                    &root,
+                    appid,
+                    &app_config.steam.proton_tool,
+                    app_config.steam.backup_before_write,
+                )
+                .ok()
+                .flatten()
+            });
+        }
+    }
+    if added + updated > 0 {
+        let bytes = serialize_shortcuts(&entries)?;
+        atomic_write(&path, &bytes)?;
+        log::info!(
+            "Atalhos Steam atualizados: {added} adicionados, {updated} atualizados, {skipped} ignorados."
+        );
+    }
+    Ok(SteamWriteResult {
+        added,
+        updated,
+        skipped,
+        shortcuts_path: path.display().to_string(),
+        backup_path: backup_path.map(|path| path.display().to_string()),
+        artwork_copied,
+        compatibility_backup: compatibility_backup.map(|path| path.display().to_string()),
+    })
+}
+
+pub fn remove_games(
+    app_config: &AppConfig,
+    game_ids: &[String],
+) -> Result<SteamRemoveResult, String> {
+    if game_ids.is_empty() {
+        return Err("Nenhum jogo foi selecionado.".to_string());
+    }
+    let (_, _, path) = context(app_config)?;
+    let entries = read_entries(&path)?;
+    let markers: Vec<String> = game_ids.iter().map(|id| format!("{MARKER}{id}")).collect();
+    let (removed, kept): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| {
+        entry_string(entry, "DevkitGameID")
+            .is_some_and(|value| markers.iter().any(|marker| marker == &value))
+    });
+    if removed.is_empty() {
+        return Err(
+            "Nenhum atalho pertencente ao GameSync foi encontrado para os jogos selecionados."
+                .to_string(),
+        );
+    }
+    let backup_path = if app_config.steam.backup_before_write {
+        backup_file(&path)
+    } else {
+        None
+    };
+    let bytes = serialize_shortcuts(&kept)?;
+    atomic_write(&path, &bytes)?;
+    log::info!("{} atalhos do GameSync removidos da Steam.", removed.len());
+    Ok(SteamRemoveResult {
+        removed: removed.len(),
+        shortcuts_path: path.display().to_string(),
+        backup_path: backup_path.map(|path| path.display().to_string()),
+    })
+}
+
+pub fn remove_owned(app_config: &AppConfig) -> Result<SteamRemoveResult, String> {
+    let (_, _, path) = context(app_config)?;
+    let entries = read_entries(&path)?;
+    let ids: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| entry_string(entry, "DevkitGameID"))
+        .filter(|value| value.starts_with(MARKER))
+        .map(|value| value.trim_start_matches(MARKER).to_string())
+        .collect();
+    if ids.is_empty() {
+        return Err("A Steam não tem atalhos criados pelo GameSync.".to_string());
+    }
+    remove_games(app_config, &ids)
+}
+
+pub fn modified_at(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Vec<(String, BinValue)> {
+        vec![
+            (
+                "0".to_string(),
+                BinValue::Map(vec![
+                    ("appid".to_string(), BinValue::Int(-12345)),
+                    (
+                        "AppName".to_string(),
+                        BinValue::String("Meu Jogo".to_string()),
+                    ),
+                    (
+                        "Exe".to_string(),
+                        BinValue::String("C:\\Jogo\\jogo.exe".to_string()),
+                    ),
+                    (
+                        "DevkitGameID".to_string(),
+                        BinValue::String("gamesync:abc".to_string()),
+                    ),
+                    ("LastPlayTime".to_string(), BinValue::UInt64(42)),
+                ]),
+            ),
+            (
+                "1".to_string(),
+                BinValue::Map(vec![
+                    ("appid".to_string(), BinValue::Int(-999)),
+                    (
+                        "AppName".to_string(),
+                        BinValue::String("Outro Jogo".to_string()),
+                    ),
+                    (
+                        "DevkitGameID".to_string(),
+                        BinValue::String("steam:123".to_string()),
+                    ),
+                ]),
+            ),
+        ]
+    }
+
+    #[test]
+    fn binary_shortcuts_round_trip() {
+        let entries = fixture();
+        let bytes = serialize_shortcuts(&entries).unwrap();
+        let parsed = parse_shortcuts(&bytes).unwrap();
+        assert_eq!(parsed, entries);
+        assert_eq!(entry_string(&parsed[0], "AppName").unwrap(), "Meu Jogo");
+        assert_eq!(
+            entry_string(&parsed[0], "DevkitGameID").unwrap(),
+            "gamesync:abc"
+        );
+    }
+
+    #[test]
+    fn removing_app_owned_shortcut_keeps_other_entries() {
+        let entries = fixture();
+        let markers = vec!["gamesync:abc".to_string()];
+        let (removed, kept): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| {
+            entry_string(entry, "DevkitGameID").is_some_and(|value| markers.contains(&value))
+        });
+        assert_eq!(removed.len(), 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(entry_string(&kept[0], "AppName").unwrap(), "Outro Jogo");
+    }
+
+    #[test]
+    fn generated_appid_is_stable_and_has_high_bit() {
+        let first = signed_app_id("C:\\Jogo\\jogo.exe", "Meu Jogo");
+        let second = signed_app_id("C:\\Jogo\\jogo.exe", "Meu Jogo");
+        assert_eq!(first, second);
+        assert_ne!(first, 0);
+        assert_eq!((first as u32) & 0x8000_0000, 0x8000_0000);
+    }
+
+    #[test]
+    fn proton_launch_options_include_prefix() {
+        let game = Game::new(
+            Launcher::Epic,
+            "Jogo".to_string(),
+            "/games/Jogo".to_string(),
+        );
+        let config = AppConfig::default();
+        let (_, value) = shortcut_entry(
+            &game,
+            Path::new("/games/Jogo/jogo.exe"),
+            -42,
+            true,
+            Path::new("/home/jony/.steam/steam"),
+            &config,
+        );
+        let launch = value
+            .get("LaunchOptions")
+            .and_then(BinValue::as_str)
+            .unwrap();
+        assert!(launch.contains("STEAM_COMPAT_DATA_PATH"));
+        assert!(launch.contains("compatdata/-42"));
+        assert!(launch.contains("%command%"));
+    }
+
+    fn compat_fixture() -> &'static str {
+        r#"
+        "InstallConfigStore"
+        {
+            "Software"
+            {
+                "Valve"
+                {
+                    "Steam"
+                    {
+                        "CompatToolMapping"
+                        {
+                            "123"
+                            {
+                                "name" "proton_9"
+                                "config" ""
+                                "Priority" "250"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        "#
+    }
+
+    #[test]
+    fn compat_mapping_is_inserted_once() {
+        let fixture = compat_fixture();
+        let once = ensure_compat_mapping(fixture, 456, "proton_experimental").unwrap();
+        assert!(once.contains("\"456\""));
+        assert!(once.contains("proton_experimental"));
+        assert_eq!(once.matches("\"456\"").count(), 1);
+        let twice = ensure_compat_mapping(&once, 456, "proton_experimental").unwrap();
+        assert_eq!(once, twice);
+        assert_eq!(twice.matches("\"456\"").count(), 1);
+    }
+}

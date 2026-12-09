@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -11,10 +12,192 @@ pub struct AppConfig {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     pub manual_folders: Vec<String>,
+    pub metadata: MetadataConfig,
+    pub steam: SteamConfig,
+    pub saves: SavesConfig,
+    pub cloud: CloudConfig,
+    pub archive: ArchiveConfig,
 }
 
-fn default_schema_version() -> u32 {
-    CONFIG_SCHEMA_VERSION
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MetadataConfig {
+    pub auto_apply_best: bool,
+    pub grid: ArtworkFilters,
+    pub hero: ArtworkFilters,
+    pub logo: ArtworkFilters,
+    pub icon: ArtworkFilters,
+    pub custom_artwork: BTreeMap<String, GameArtwork>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ArtworkFilters {
+    pub dimensions: Vec<String>,
+    pub styles: Vec<String>,
+    pub mimes: Vec<String>,
+    pub nsfw: bool,
+    pub humor: bool,
+    pub epilepsy: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GameArtwork {
+    pub sgdb_game_id: Option<u64>,
+    pub grid: Option<String>,
+    pub hero: Option<String>,
+    pub logo: Option<String>,
+    pub icon: Option<String>,
+    pub selected: BTreeMap<String, String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SteamConfig {
+    pub steam_path: Option<String>,
+    pub user_id: Option<String>,
+    pub proton_enabled: bool,
+    pub proton_tool: String,
+    pub copy_artwork: bool,
+    pub backup_before_write: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SavesConfig {
+    pub ludusavi_manifest: Option<String>,
+    pub custom_locations: BTreeMap<String, Vec<CustomSaveLocation>>,
+    pub disabled_locations: Vec<String>,
+    pub backup_before_restore: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomSaveLocation {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CloudConfig {
+    pub enabled: bool,
+    pub provider: String,
+    pub remote: Option<String>,
+    pub folder: String,
+    pub rclone_path: Option<String>,
+    pub remote_config_path: Option<String>,
+    pub keep_versions: u8,
+    pub auto_sync: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ArchiveConfig {
+    pub backup_directory: Option<String>,
+}
+
+impl Default for MetadataConfig {
+    fn default() -> Self {
+        Self {
+            auto_apply_best: false,
+            grid: ArtworkFilters::grid(),
+            hero: ArtworkFilters::hero(),
+            logo: ArtworkFilters::logo(),
+            icon: ArtworkFilters::icon(),
+            custom_artwork: BTreeMap::new(),
+        }
+    }
+}
+
+impl Default for ArtworkFilters {
+    fn default() -> Self {
+        Self::grid()
+    }
+}
+
+impl ArtworkFilters {
+    fn base(dimensions: &[&str], styles: &[&str]) -> Self {
+        Self {
+            dimensions: dimensions.iter().map(|value| value.to_string()).collect(),
+            styles: styles.iter().map(|value| value.to_string()).collect(),
+            mimes: vec![
+                "image/png".to_string(),
+                "image/jpeg".to_string(),
+                "image/webp".to_string(),
+            ],
+            nsfw: false,
+            humor: false,
+            epilepsy: false,
+        }
+    }
+
+    pub fn grid() -> Self {
+        Self::base(&["600x900"], &["alternate", "no_logo", "material", "blur"])
+    }
+
+    pub fn hero() -> Self {
+        Self::base(&["1920x620"], &["alternate", "blur", "material"])
+    }
+
+    pub fn logo() -> Self {
+        Self::base(&["1600x620"], &[])
+    }
+
+    pub fn icon() -> Self {
+        Self::base(&["512x512", "256x256"], &[])
+    }
+}
+
+impl Default for SteamConfig {
+    fn default() -> Self {
+        Self {
+            steam_path: None,
+            user_id: None,
+            proton_enabled: cfg!(not(windows)),
+            proton_tool: "proton_experimental".to_string(),
+            copy_artwork: true,
+            backup_before_write: true,
+        }
+    }
+}
+
+impl Default for SavesConfig {
+    fn default() -> Self {
+        Self {
+            ludusavi_manifest: None,
+            custom_locations: BTreeMap::new(),
+            disabled_locations: Vec::new(),
+            backup_before_restore: true,
+        }
+    }
+}
+
+impl Default for CloudConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: "webdav".to_string(),
+            remote: None,
+            folder: "GameSync".to_string(),
+            rclone_path: None,
+            remote_config_path: None,
+            keep_versions: 5,
+            auto_sync: false,
+        }
+    }
+}
+
+impl Default for ArchiveConfig {
+    fn default() -> Self {
+        Self {
+            backup_directory: None,
+        }
+    }
 }
 
 impl Default for AppConfig {
@@ -22,8 +205,17 @@ impl Default for AppConfig {
         Self {
             schema_version: CONFIG_SCHEMA_VERSION,
             manual_folders: Vec::new(),
+            metadata: MetadataConfig::default(),
+            steam: SteamConfig::default(),
+            saves: SavesConfig::default(),
+            cloud: CloudConfig::default(),
+            archive: ArchiveConfig::default(),
         }
     }
+}
+
+fn default_schema_version() -> u32 {
+    CONFIG_SCHEMA_VERSION
 }
 
 pub fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -43,6 +235,7 @@ pub fn load(app: &AppHandle) -> Result<AppConfig, String> {
     let mut config: AppConfig = serde_json::from_str(&contents)
         .map_err(|error| format!("O arquivo de configuração está inválido: {error}"))?;
     config.schema_version = CONFIG_SCHEMA_VERSION;
+    config.cloud.keep_versions = config.cloud.keep_versions.clamp(1, 5);
     Ok(config)
 }
 
@@ -73,5 +266,7 @@ mod tests {
             serde_json::from_str(r#"{ "manualFolders": ["/games/My Game"] }"#).unwrap();
         assert_eq!(config.schema_version, CONFIG_SCHEMA_VERSION);
         assert_eq!(config.manual_folders, vec!["/games/My Game"]);
+        assert_eq!(config.cloud.keep_versions, 5);
+        assert!(config.metadata.custom_artwork.is_empty());
     }
 }

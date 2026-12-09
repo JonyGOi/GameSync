@@ -29,7 +29,7 @@ pub fn scan(outcome: &mut ScanOutcome) {
     }
 }
 
-fn steam_roots() -> Vec<PathBuf> {
+pub fn steam_roots() -> Vec<PathBuf> {
     let mut roots = BTreeSet::new();
 
     #[cfg(windows)]

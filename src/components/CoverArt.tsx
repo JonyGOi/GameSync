@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Game } from "../types";
 import { coverGradient, initials } from "../lib/format";
+import { artworkUrl } from "../lib/api";
 
 interface CoverArtProps {
   game: Game;
@@ -10,7 +11,8 @@ interface CoverArtProps {
 
 export function CoverArt({ game, className = "", eager = false }: CoverArtProps) {
   const [failed, setFailed] = useState(false);
-  const showImage = Boolean(game.coverUrl) && !failed;
+  const source = artworkUrl(game.localCover) ?? game.coverUrl;
+  const showImage = Boolean(source) && !failed;
 
   return (
     <div
@@ -19,7 +21,7 @@ export function CoverArt({ game, className = "", eager = false }: CoverArtProps)
     >
       {showImage && (
         <img
-          src={game.coverUrl ?? ""}
+          src={source ?? ""}
           alt=""
           loading={eager ? "eager" : "lazy"}
           onError={() => setFailed(true)}

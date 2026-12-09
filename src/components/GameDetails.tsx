@@ -7,18 +7,37 @@ import {
   Gamepad2,
   Image as ImageIcon,
   Info,
+  Layers3,
+  MonitorUp,
+  RotateCcw,
+  Sparkles,
+  Trash2,
   X
 } from "lucide-react";
 import type { Game } from "../types";
 import { launcherInfo } from "../types";
+import { artworkUrl } from "../lib/api";
 import { CoverArt } from "./CoverArt";
 
 interface GameDetailsProps {
   game: Game | null;
   onClose: () => void;
+  steamOwned: boolean;
+  onPickArtwork: (game: Game) => void;
+  onAddToSteam: (game: Game) => void;
+  onRemoveFromSteam: (game: Game) => void;
+  onClearArtwork: (game: Game) => void;
 }
 
-export function GameDetails({ game, onClose }: GameDetailsProps) {
+export function GameDetails({
+  game,
+  onClose,
+  steamOwned,
+  onPickArtwork,
+  onAddToSteam,
+  onRemoveFromSteam,
+  onClearArtwork
+}: GameDetailsProps) {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -42,6 +61,7 @@ export function GameDetails({ game, onClose }: GameDetailsProps) {
   if (!game) return null;
 
   const launcher = launcherInfo(game.launcher);
+  const hasCustomArtwork = Boolean(game.localCover || game.localHero || game.localLogo || game.localIcon);
 
   async function copyPath() {
     if (!game) return;
@@ -76,6 +96,9 @@ export function GameDetails({ game, onClose }: GameDetailsProps) {
               {game.launcherLabel}
             </span>
           </div>
+          {hasCustomArtwork && (
+            <span className="artwork-owned-badge"><Sparkles size={13} /> Arte GameSync</span>
+          )}
         </div>
 
         <div className="game-dialog__content">
@@ -89,6 +112,8 @@ export function GameDetails({ game, onClose }: GameDetailsProps) {
             {game.steamAppId && (
               <span className="detail-pill">App Steam {game.steamAppId}</span>
             )}
+            {game.sgdbGameId && <span className="detail-pill">SGDB {game.sgdbGameId}</span>}
+            {steamOwned && <span className="detail-pill detail-pill--accent">Atalho na Steam</span>}
             {game.manual && <span className="detail-pill detail-pill--accent">Pasta manual</span>}
           </div>
 
@@ -125,8 +150,8 @@ export function GameDetails({ game, onClose }: GameDetailsProps) {
             <div className="mini-detail">
               <span className="mini-detail__icon"><ImageIcon size={16} /></span>
               <div>
-                <span>Capa</span>
-                <strong>{game.coverUrl ? "Steam CDN" : "Arte automática"}</strong>
+                <span>Arte</span>
+                <strong>{hasCustomArtwork ? "SteamGridDB + GameSync" : game.coverUrl ? "Steam CDN" : "Automática"}</strong>
               </div>
             </div>
             <div className="mini-detail">
@@ -138,16 +163,53 @@ export function GameDetails({ game, onClose }: GameDetailsProps) {
             </div>
           </div>
 
-          <div className="next-step-note">
-            <span className="next-step-spark">✦</span>
-            <div>
-              <strong>Próxima etapa: galeria SteamGridDB</strong>
-              <p>
-                Você poderá buscar o jogo, escolher grids, heroes, logos e ícones e
-                enviar tudo para a Steam.
-              </p>
+          {(game.localHero || game.localLogo || game.localIcon) && (
+            <div className="artwork-strip">
+              {game.localHero && (
+                <figure><img src={artworkUrl(game.localHero) ?? ""} alt="" /><figcaption>Hero</figcaption></figure>
+              )}
+              {game.localLogo && (
+                <figure className="artwork-strip__contain"><img src={artworkUrl(game.localLogo) ?? ""} alt="" /><figcaption>Logo</figcaption></figure>
+              )}
+              {game.localIcon && (
+                <figure className="artwork-strip__contain"><img src={artworkUrl(game.localIcon) ?? ""} alt="" /><figcaption>Ícone</figcaption></figure>
+              )}
             </div>
+          )}
+
+          <div className="detail-actions">
+            <button type="button" className="button button--primary" onClick={() => onPickArtwork(game)}>
+              <Sparkles size={16} />
+              Buscar artes
+            </button>
+            {game.launcher === "steam" ? (
+              <button type="button" className="button button--secondary" disabled>
+                <MonitorUp size={16} />
+                Já está na Steam
+              </button>
+            ) : steamOwned ? (
+              <button type="button" className="button button--secondary" onClick={() => onRemoveFromSteam(game)}>
+                <Trash2 size={16} />
+                Remover atalho
+              </button>
+            ) : (
+              <button type="button" className="button button--secondary" onClick={() => onAddToSteam(game)}>
+                <MonitorUp size={16} />
+                Adicionar à Steam
+              </button>
+            )}
+            {hasCustomArtwork && (
+              <button type="button" className="button button--ghost" onClick={() => onClearArtwork(game)}>
+                <RotateCcw size={15} />
+                Restaurar arte
+              </button>
+            )}
           </div>
+
+          <p className="detail-footnote">
+            <Layers3 size={13} />
+            As artes ficam guardadas no GameSync e são copiadas para a grade da Steam junto com o atalho.
+          </p>
         </div>
       </section>
     </div>

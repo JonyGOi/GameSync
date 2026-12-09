@@ -1,7 +1,7 @@
 mod model;
-mod scanners;
+pub mod scanners;
 mod util;
-mod vdf;
+pub mod vdf;
 
 use std::collections::BTreeMap;
 

@@ -41,3 +41,10 @@ export function folderName(path: string): string {
 export function pluralize(count: number, singular: string, plural: string): string {
   return `${count} ${count === 1 ? singular : plural}`;
 }
+
+export function parseDimensions(value: string): string[] {
+  return value
+    .split(",")
+    .map((item) => item.trim().toLowerCase())
+    .filter((item) => /^\d{2,5}x\d{2,5}$/.test(item));
+}

@@ -21,9 +21,35 @@ import { GameDetails } from "./components/GameDetails";
 import { WarningsDialog } from "./components/WarningsDialog";
 import { EmptyState } from "./components/EmptyState";
 import { SettingsPage } from "./components/SettingsPage";
-import { addManualFolders, getConfig, isTauri, pickFolders, removeManualFolder, scanGames } from "./lib/api";
+import { ArtworkPicker } from "./components/ArtworkPicker";
+import { SteamPage } from "./components/SteamPage";
+import {
+  addGamesToSteam,
+  addManualFolders,
+  clearGameArtwork,
+  getConfig,
+  isTauri,
+  listSteamShortcuts,
+  pickFolders,
+  removeGamesFromSteam,
+  removeManualFolder,
+  removeOwnedSteamShortcuts,
+  scanGames,
+  steamGridDbStatus,
+  steamShortcutStatus
+} from "./lib/api";
 import { formatRelativeDate, pluralize } from "./lib/format";
-import { LAUNCHERS, launcherInfo, type AppConfig, type Game, type LauncherId, type ScanReport } from "./types";
+import {
+  LAUNCHERS,
+  launcherInfo,
+  type AppConfig,
+  type Game,
+  type LauncherId,
+  type OwnedShortcut,
+  type ScanReport,
+  type SteamGridDbStatus,
+  type SteamStatus
+} from "./types";
 
 type SortMode = "name" | "launcher" | "recent";
 type ToastKind = "success" | "error" | "info";
@@ -61,7 +87,11 @@ export default function App() {
   const [selectedGame, setSelectedGame] = useState<Game | null>(null);
   const [warningsOpen, setWarningsOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
-
+  const [artworkGame, setArtworkGame] = useState<Game | null>(null);
+  const [gridStatus, setGridStatus] = useState<SteamGridDbStatus | null>(null);
+  const [steamStatus, setSteamStatus] = useState<SteamStatus | null>(null);
+  const [shortcuts, setShortcuts] = useState<OwnedShortcut[]>([]);
+  const [integrationBusy, setIntegrationBusy] = useState(false);
   useEffect(() => {
     void loadLibrary(true);
   }, []);
@@ -82,8 +112,9 @@ export default function App() {
       try {
         setConfig(await getConfig());
       } catch {
-        setConfig({ schemaVersion: 1, manualFolders: nextReport.manualFolders });
+        setConfig(null);
       }
+      await loadIntegrations();
       if (!initial) {
         pushToast(
           "success",
@@ -103,6 +134,88 @@ export default function App() {
 
   function pushToast(kind: ToastKind, title: string, description?: string) {
     setToast({ id: Date.now(), kind, title, description });
+  }
+
+  async function loadIntegrations() {
+    try {
+      setGridStatus(await steamGridDbStatus());
+    } catch {
+      setGridStatus({ configured: false, hint: null });
+    }
+    try {
+      const status = await steamShortcutStatus();
+      setSteamStatus(status);
+      setShortcuts(status.steamFound ? await listSteamShortcuts() : []);
+    } catch {
+      setSteamStatus(null);
+      setShortcuts([]);
+    }
+  }
+
+  async function refreshLibrary() {
+    try {
+      const nextReport = await scanGames();
+      setReport(nextReport);
+      setConfig(await getConfig());
+    } catch (reason) {
+      pushToast("error", "Não foi possível atualizar", errorMessage(reason));
+    }
+  }
+
+  async function addToSteam(game: Game) {
+    setIntegrationBusy(true);
+    try {
+      const result = await addGamesToSteam([game.id]);
+      setShortcuts(await listSteamShortcuts());
+      setSteamStatus(await steamShortcutStatus());
+      pushToast(
+        "success",
+        "Atalho criado na Steam",
+        result.skipped > 0
+          ? "O executável não foi localizado, então o atalho foi ignorado."
+          : `${game.name} já pode ser aberto pela Steam${result.backupPath ? " · backup criado" : ""}.`
+      );
+    } catch (reason) {
+      pushToast("error", "Não foi possível criar o atalho", errorMessage(reason));
+    } finally {
+      setIntegrationBusy(false);
+    }
+  }
+
+  async function removeFromSteam(game: Game) {
+    setIntegrationBusy(true);
+    try {
+      await removeGamesFromSteam([game.id]);
+      setShortcuts(await listSteamShortcuts());
+      setSteamStatus(await steamShortcutStatus());
+      pushToast("success", "Atalho removido", `${game.name} saiu da biblioteca da Steam.`);
+    } catch (reason) {
+      pushToast("error", "Não foi possível remover o atalho", errorMessage(reason));
+    } finally {
+      setIntegrationBusy(false);
+    }
+  }
+
+  async function clearArtwork(game: Game) {
+    if (!window.confirm(`Restaurar a arte original de ${game.name}?`)) return;
+    setIntegrationBusy(true);
+    try {
+      const nextReport = await clearGameArtwork(game.id);
+      setReport(nextReport);
+      pushToast("success", "Arte restaurada", "A capa automática voltou a ser usada.");
+    } catch (reason) {
+      pushToast("error", "Não foi possível restaurar", errorMessage(reason));
+    } finally {
+      setIntegrationBusy(false);
+    }
+  }
+
+  function navigate(page: Page) {
+    setPage(page);
+    if (page === "steam") {
+      setIntegrationBusy(true);
+      void loadIntegrations().finally(() => setIntegrationBusy(false));
+    }
   }
 
   async function handleAddFolder() {
@@ -150,6 +263,13 @@ export default function App() {
 
   const games = report?.games ?? [];
   const warnings = report?.warnings ?? [];
+  const steamOwnedIds = useMemo(() => new Set(shortcuts.map((item) => item.gameId)), [shortcuts]);
+
+  useEffect(() => {
+    if (!selectedGame) return;
+    const updated = report?.games.find((game) => game.id === selectedGame.id);
+    if (updated) setSelectedGame(updated);
+  }, [report]);
 
   const launcherCounts = useMemo(() => {
     const counts = new Map<LauncherId, number>();
@@ -193,16 +313,31 @@ export default function App() {
 
   const hasActiveFilters = search.trim().length > 0 || launcherFilter !== "all";
   const manualFolders = config?.manualFolders ?? report?.manualFolders ?? [];
-  const settingsConfig: AppConfig | null = config ?? (report ? { schemaVersion: 1, manualFolders: report.manualFolders } : null);
+  const settingsConfig: AppConfig | null = config;
 
   function clearFilters() {
     setSearch("");
     setLauncherFilter("all");
   }
 
+  async function handleRemoveAllShortcuts() {
+    if (!window.confirm("Remover todos os atalhos criados pelo GameSync na Steam? Jogos nativos não serão tocados.")) return;
+    setIntegrationBusy(true);
+    try {
+      const result = await removeOwnedSteamShortcuts();
+      setShortcuts([]);
+      setSteamStatus(await steamShortcutStatus());
+      pushToast("success", "Atalhos removidos", `${pluralize(result.removed, "atalho removido", "atalhos removidos")} da Steam.`);
+    } catch (reason) {
+      pushToast("error", "Não foi possível remover", errorMessage(reason));
+    } finally {
+      setIntegrationBusy(false);
+    }
+  }
+
   return (
     <div className="app-shell">
-      <Sidebar page={page} onNavigate={setPage} gameCount={games.length} />
+      <Sidebar page={page} onNavigate={navigate} gameCount={games.length} />
 
       <main className="app-main">
         {page === "library" ? (
@@ -417,22 +552,56 @@ export default function App() {
               )}
 
               <footer className="library-footer">
-                <span><Sparkles size={14} /> GameSync · Etapa 1</span>
-                <span>Leitura somente · nada é alterado sem confirmação</span>
+                <span><Sparkles size={14} /> GameSync · Etapa 2</span>
+                <span>Escritas na Steam sempre com confirmação e backup</span>
               </footer>
             </section>
           </div>
+        ) : page === "steam" ? (
+          <SteamPage
+            status={steamStatus}
+            shortcuts={shortcuts}
+            busy={integrationBusy}
+            onRefresh={() => navigate("steam")}
+            onRemoveAll={() => void handleRemoveAllShortcuts()}
+            onOpenSettings={() => setPage("settings")}
+          />
         ) : (
           <SettingsPage
             config={settingsConfig}
             busy={busy}
+            gridStatus={gridStatus}
+            steamStatus={steamStatus}
             onAddFolder={handleAddFolder}
             onRemoveFolder={(path) => void handleRemoveFolder(path)}
+            onGridStatus={setGridStatus}
+            onConfig={(next) => setConfig(next)}
+            onLibraryRefresh={refreshLibrary}
+            onNotify={pushToast}
           />
         )}
       </main>
 
-      <GameDetails game={selectedGame} onClose={() => setSelectedGame(null)} />
+      <GameDetails
+        game={selectedGame}
+        onClose={() => setSelectedGame(null)}
+        steamOwned={selectedGame ? steamOwnedIds.has(selectedGame.id) : false}
+        onPickArtwork={(game) => setArtworkGame(game)}
+        onAddToSteam={(game) => void addToSteam(game)}
+        onRemoveFromSteam={(game) => void removeFromSteam(game)}
+        onClearArtwork={(game) => void clearArtwork(game)}
+      />
+
+      {artworkGame && (
+        <ArtworkPicker
+          game={artworkGame}
+          onClose={() => setArtworkGame(null)}
+          onApplied={(message) => {
+            pushToast("success", "Artes aplicadas", message);
+            void refreshLibrary();
+          }}
+        />
+      )}
       <WarningsDialog open={warningsOpen} warnings={warnings} onClose={() => setWarningsOpen(false)} />
 
       {toast && (

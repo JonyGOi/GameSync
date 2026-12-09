@@ -85,6 +85,16 @@ pub struct Game {
     pub external_id: Option<String>,
     pub steam_app_id: Option<u32>,
     pub manual: bool,
+    #[serde(default)]
+    pub sgdb_game_id: Option<u64>,
+    #[serde(default)]
+    pub local_cover: Option<String>,
+    #[serde(default)]
+    pub local_hero: Option<String>,
+    #[serde(default)]
+    pub local_logo: Option<String>,
+    #[serde(default)]
+    pub local_icon: Option<String>,
 }
 
 impl Game {
@@ -101,6 +111,11 @@ impl Game {
             external_id: None,
             steam_app_id: None,
             manual: launcher == Launcher::Manual,
+            sgdb_game_id: None,
+            local_cover: None,
+            local_hero: None,
+            local_logo: None,
+            local_icon: None,
         }
     }
 
