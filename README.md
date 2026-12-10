@@ -50,6 +50,16 @@ O WebView2 já vem no Windows 11 e na maioria dos Windows 10 atualizados. Se ele
 estiver presente, o instalador pode baixá-lo; também é possível instalá-lo manualmente
 pelo [site da Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/).
 
+### Windows portátil (arquivo único)
+
+Baixe `GameSync_1.0.0_x64_portable.exe` e execute de qualquer pasta. Não há instalador,
+UAC nem arquivos auxiliares: o executável já contém a interface, o ícone e o rclone.
+
+O modo portátil grava configuração, cache, snapshots, artworks, logs e o rclone extraído
+em `GameSync-data\`, ao lado do `.exe`. Para levar seus dados, mova o executável junto
+com essa pasta. Sem a pasta, o app começa limpo. A única dependência externa é o
+WebView2, presente no Windows 11 e na maioria dos Windows 10 atualizados.
+
 ### Bazzite / Fedora Atomic / Linux
 
 **AppImage** (recomendado para Bazzite):
@@ -182,10 +192,21 @@ npm run tauri build
 
 Artefatos em `src-tauri/target/release/bundle/`:
 
-- Windows: `nsis/GameSync_1.0.0_x64-setup.exe` e `msi/GameSync_1.0.0_x64_en-US.msi`;
+- Windows: `nsis/GameSync_1.0.0_x64-setup.exe`, `msi/GameSync_1.0.0_x64_en-US.msi` e o portátil `GameSync_1.0.0_x64_portable.exe`;
 - Linux: `appimage/GameSync_1.0.0_amd64.AppImage` e `deb/GameSync_1.0.0_amd64.deb`.
 
-O workflow `.github/workflows/release.yml` compila Windows, AppImage, `.deb` e Flatpak,
+Para gerar apenas o executável portátil (Windows, com `rclone.exe` em
+`src-tauri/resources/`):
+
+```bash
+npm run build:portable
+```
+
+O resultado fica em `src-tauri/target/release/gamesync.exe`; o CI o publica renomeado
+como `GameSync_1.0.0_x64_portable.exe`.
+
+O workflow `.github/workflows/release.yml` compila Windows (instaladores e portátil),
+AppImage, `.deb` e Flatpak,
 baixa o rclone de cada plataforma e publica tudo em uma release quando uma tag `v*` é
 enviada. Para gerar o Flatpak localmente:
 
@@ -203,10 +224,11 @@ Copie o binário para `flatpak/gamesync`, o rclone para `flatpak/rclone` e o íc
 | --- | --- | --- |
 | Configuração | `%APPDATA%\io.gamesync.desktop\config.json` | `~/.config/io.gamesync.desktop/config.json` |
 | Snapshots | `%APPDATA%\io.gamesync.desktop\saves\versions` | `~/.local/share/io.gamesync.desktop/saves/versions` |
-| Logs | `%LOCALAPPDATA%\io.gamesync.desktop\logs\GameSync.log` | `~/.local/share/io.gamesync.desktop/logs/GameSync.log` |
+| Logs | `%LOCALAPPDATA%\io.gamesync.desktop\logs\gamesync.log` | `~/.local/share/io.gamesync.desktop/logs/gamesync.log` |
 | Segredos | Credential Manager | Secret Service |
 
-No Flatpak, esses caminhos ficam sob `~/.var/app/io.gamesync.desktop/`.
+No Flatpak, esses caminhos ficam sob `~/.var/app/io.gamesync.desktop/`. No Windows
+portátil, tudo fica em `GameSync-data\` ao lado do executável.
 
 ## Arquitetura
 

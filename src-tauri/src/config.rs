@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 
@@ -219,10 +219,7 @@ fn default_schema_version() -> u32 {
 }
 
 pub fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .app_config_dir()
-        .map(|dir| dir.join("config.json"))
-        .map_err(|error| format!("Não foi possível localizar a pasta de configuração: {error}"))
+    crate::paths::config_dir(app).map(|dir| dir.join("config.json"))
 }
 
 pub fn load(app: &AppHandle) -> Result<AppConfig, String> {

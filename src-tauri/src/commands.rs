@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::config::{self, AppConfig};
 use crate::games::{self, ScanReport};
@@ -597,10 +597,7 @@ pub fn import_save_archive(
         })?;
         backups.push(version.id);
     }
-    let staging = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("Pasta de dados indisponível: {error}"))?
+    let staging = crate::paths::data_dir(&app)?
         .join("archive-staging")
         .join(uuid::Uuid::new_v4().to_string());
     let stats = crate::archive::import_archive(

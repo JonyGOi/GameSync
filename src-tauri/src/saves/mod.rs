@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
@@ -101,13 +101,7 @@ pub struct ManifestStatus {
 }
 
 fn data_root(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("Não foi possível localizar a pasta de dados: {error}"))?;
-    fs::create_dir_all(&dir)
-        .map_err(|error| format!("Não foi possível criar {}: {error}", dir.display()))?;
-    Ok(dir)
+    crate::paths::data_dir(app)
 }
 
 pub fn versions_root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -209,11 +203,7 @@ pub fn discover_locations(
 ) -> Result<(Vec<SaveLocation>, Option<String>, String, Option<String>), String> {
     let manifest_path = match config.saves.ludusavi_manifest.as_deref() {
         Some(value) if !value.trim().is_empty() => PathBuf::from(value),
-        _ => ludusavi::default_manifest_path(
-            &app.path()
-                .app_cache_dir()
-                .map_err(|error| format!("Cache indisponível: {error}"))?,
-        ),
+        _ => ludusavi::default_manifest_path(&crate::paths::cache_dir(app)?),
     };
     let context = ludusavi::context_for(game);
     let mut raw: Vec<(String, String)> = Vec::new();
@@ -616,11 +606,7 @@ pub fn delete_version(app: &AppHandle, version_id: &str) -> Result<(), String> {
 pub fn manifest_status(app: &AppHandle, config: &AppConfig) -> Result<ManifestStatus, String> {
     let path = match config.saves.ludusavi_manifest.as_deref() {
         Some(value) if !value.trim().is_empty() => PathBuf::from(value),
-        _ => ludusavi::default_manifest_path(
-            &app.path()
-                .app_cache_dir()
-                .map_err(|error| format!("Cache indisponível: {error}"))?,
-        ),
+        _ => ludusavi::default_manifest_path(&crate::paths::cache_dir(app)?),
     };
     if !path.exists() {
         return Ok(ManifestStatus {
@@ -653,11 +639,7 @@ pub async fn download_manifest(
 ) -> Result<ManifestStatus, String> {
     let path = match config.saves.ludusavi_manifest.as_deref() {
         Some(value) if !value.trim().is_empty() => PathBuf::from(value),
-        _ => ludusavi::default_manifest_path(
-            &app.path()
-                .app_cache_dir()
-                .map_err(|error| format!("Cache indisponível: {error}"))?,
-        ),
+        _ => ludusavi::default_manifest_path(&crate::paths::cache_dir(app)?),
     };
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)

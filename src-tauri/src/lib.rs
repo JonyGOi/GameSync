@@ -3,33 +3,52 @@ mod commands;
 mod config;
 mod games;
 mod metadata;
+mod paths;
 mod saves;
 mod security;
 mod steam_shortcuts;
 
+#[cfg(feature = "portable")]
 use tauri::Manager;
 
 pub fn run() {
+    let mut log_builder = tauri_plugin_log::Builder::default()
+        .level(log::LevelFilter::Info)
+        .target(tauri_plugin_log::Target::new(
+            tauri_plugin_log::TargetKind::Stdout,
+        ));
+    match paths::portable_log_dir() {
+        Some(dir) => {
+            log_builder = log_builder.target(tauri_plugin_log::Target::new(
+                tauri_plugin_log::TargetKind::Folder {
+                    path: dir,
+                    file_name: Some("gamesync".into()),
+                },
+            ));
+        }
+        None => {
+            log_builder = log_builder.target(tauri_plugin_log::Target::new(
+                tauri_plugin_log::TargetKind::LogDir {
+                    file_name: Some("gamesync".into()),
+                },
+            ));
+        }
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(
-            tauri_plugin_log::Builder::default()
-                .level(log::LevelFilter::Info)
-                .target(tauri_plugin_log::Target::new(
-                    tauri_plugin_log::TargetKind::LogDir {
-                        file_name: Some("gamesync".into()),
-                    },
-                ))
-                .target(tauri_plugin_log::Target::new(
-                    tauri_plugin_log::TargetKind::Stdout,
-                ))
-                .build(),
-        )
+        .plugin(log_builder.build())
         .setup(|app| {
-            let config_dir = app.path().app_config_dir()?;
-            std::fs::create_dir_all(&config_dir)?;
+            let config_dir = paths::config_dir(app.handle())?;
             log::info!("GameSync iniciado; configuração em {:?}", config_dir);
+            #[cfg(feature = "portable")]
+            if let Some(root) = paths::portable_root() {
+                app.asset_protocol_scope().allow_directory(&root, true)?;
+                if let Some(rclone) = saves::rclone::extract_portable_binary() {
+                    log::info!("rclone portátil pronto em {:?}", rclone);
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

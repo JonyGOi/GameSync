@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use url::Url;
 
 use crate::config::{self, ArtworkFilters, GameArtwork};
@@ -158,11 +158,7 @@ async fn request(key: &str, url: &str) -> Result<Value, String> {
 }
 
 fn cache_path(app: &AppHandle, key: &str) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| format!("Pasta de cache indisponível: {error}"))?
-        .join("steamgriddb");
+    let dir = crate::paths::cache_dir(app)?.join("steamgriddb");
     fs::create_dir_all(&dir).map_err(|error| format!("Não foi possível criar o cache: {error}"))?;
     let hash = hex::encode(Sha256::digest(key.as_bytes()));
     Ok(dir.join(format!("{}.json", &hash[..32])))
@@ -466,12 +462,7 @@ fn artwork_dir(app: &AppHandle, game_id: &str) -> Result<PathBuf, String> {
     if component.is_empty() {
         return Err("Identificador de jogo inválido.".to_string());
     }
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("Pasta de dados indisponível: {error}"))?
-        .join("artwork")
-        .join(component);
+    let dir = crate::paths::data_dir(app)?.join("artwork").join(component);
     fs::create_dir_all(&dir)
         .map_err(|error| format!("Não foi possível criar a pasta de artes: {error}"))?;
     Ok(dir)
@@ -693,12 +684,7 @@ pub fn apply_config(games: &mut [Game], config: &config::AppConfig) {
 }
 
 pub fn cache_size(app: &AppHandle) -> u64 {
-    let Some(dir) = app
-        .path()
-        .app_cache_dir()
-        .ok()
-        .map(|dir| dir.join("steamgriddb"))
-    else {
+    let Ok(dir) = crate::paths::cache_dir(app).map(|dir| dir.join("steamgriddb")) else {
         return 0;
     };
     walkdir::WalkDir::new(dir)
@@ -710,7 +696,7 @@ pub fn cache_size(app: &AppHandle) -> u64 {
 }
 
 pub fn clear_cache(app: &AppHandle) -> Result<(), String> {
-    if let Ok(dir) = app.path().app_cache_dir() {
+    if let Ok(dir) = crate::paths::cache_dir(app) {
         let path = dir.join("steamgriddb");
         if path.exists() {
             fs::remove_dir_all(&path)

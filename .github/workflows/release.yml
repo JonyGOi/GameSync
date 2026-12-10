@@ -32,6 +32,10 @@ jobs:
           Copy-Item $binary.FullName src-tauri/resources/rclone.exe
       - run: npm ci
       - run: npm run tauri build -- --bundles nsis,msi
+      - name: Build portable
+        run: |
+          npm run tauri build -- --no-bundle --features portable
+          Copy-Item src-tauri/target/release/gamesync.exe GameSync_1.0.0_x64_portable.exe
       - uses: actions/upload-artifact@v4
         with:
           name: GameSync-Windows
@@ -39,6 +43,7 @@ jobs:
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
+            GameSync_1.0.0_x64_portable.exe
 
   linux:
     name: Linux + Flatpak

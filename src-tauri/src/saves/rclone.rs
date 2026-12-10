@@ -59,7 +59,31 @@ fn binary_candidates(app: &AppHandle, config: &CloudConfig) -> Vec<PathBuf> {
     candidates
 }
 
+#[cfg(all(feature = "portable", windows))]
+pub fn extract_portable_binary() -> Option<PathBuf> {
+    static RCLONE: &[u8] = include_bytes!("../../resources/rclone.exe");
+    let path = crate::paths::portable_root()?
+        .join("bin")
+        .join("rclone.exe");
+    if std::fs::metadata(&path)
+        .map(|metadata| metadata.len() == RCLONE.len() as u64)
+        .unwrap_or(false)
+    {
+        return Some(path);
+    }
+    let parent = path.parent()?;
+    std::fs::create_dir_all(parent).ok()?;
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, RCLONE).ok()?;
+    std::fs::rename(&temporary, &path).ok()?;
+    Some(path)
+}
+
 pub fn locate_binary(app: &AppHandle, config: &CloudConfig) -> Option<PathBuf> {
+    #[cfg(all(feature = "portable", windows))]
+    if let Some(path) = extract_portable_binary() {
+        return Some(path);
+    }
     for candidate in binary_candidates(app, config) {
         if candidate.is_file() {
             return Some(candidate);
