@@ -649,13 +649,21 @@ Fortress Forever:
         - os: windows
   steam:
     id: 253530
+Portal 2:
+  files:
+    "<base>/portal2/save":
+      tags:
+        - save
 "#;
         let manifest = Manifest::parse(raw).unwrap();
-        let (name, paths) = manifest.find("Fortnite").unwrap();
-        assert_eq!(name, "Fortnite");
-        assert_eq!(paths.len(), 1);
-        assert!(paths[0].ends_with("/FortniteGame/Saved/SaveGames"));
+        // Portal 2 não restringe plataforma: sempre sobra ao menos um jogo.
+        assert!(manifest.find("Portal 2").is_some());
         if cfg!(windows) {
+            let (name, paths) = manifest.find("Fortnite").unwrap();
+            assert_eq!(name, "Fortnite");
+            assert_eq!(paths.len(), 1);
+            assert!(paths[0].ends_with("/FortniteGame/Saved/SaveGames"));
+            // Só tinha config: não conta como save.
             assert!(manifest.find("Fortress Forever").is_none());
         }
     }
