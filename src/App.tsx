@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import packageInfo from "../package.json";
 import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
@@ -832,7 +833,7 @@ export default function App() {
               )}
 
               <footer className="library-footer">
-                <span><Sparkles size={14} /> GameSync · v1.2</span>
+                <span><Sparkles size={14} /> GameSync · v{packageInfo.version}</span>
                 <span>Escritas na Steam sempre com confirmação e backup</span>
               </footer>
             </section>
