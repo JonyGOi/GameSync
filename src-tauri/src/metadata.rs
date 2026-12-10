@@ -851,10 +851,7 @@ fn encoded_query(term: &str) -> String {
 async fn json_request(url: &str, context: &str) -> Result<Value, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(18))
-        .user_agent(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-             (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 GameSync/1.2",
-        )
+        .user_agent("GameSync/1.3.1 (+https://github.com/JonyGOi/GameSync)")
         .build()
         .map_err(|error| format!("Não foi possível preparar a conexão com {context}: {error}"))?;
     let response = client
@@ -1020,7 +1017,7 @@ async fn gog_lookup(id: &str, slug: &str) -> Result<GogProduct, String> {
 async fn wikipedia_search(term: &str) -> Result<Vec<WikipediaProduct>, String> {
     let search = format!("{term} video game");
     let url = format!(
-        "{WIKIPEDIA_API}?action=query&generator=search&gsrsearch={}&gsrlimit=4&prop=pageimages%7Cinfo&piprop=original&inprop=url&format=json&origin=*",
+        "{WIKIPEDIA_API}?action=query&generator=search&gsrsearch={}&gsrlimit=4&prop=pageimages%7Cinfo&piprop=original&pilicense=any&inprop=url&format=json&origin=*",
         encoded_query(&search)
     );
     let document = json_request(&url, "a Wikipedia").await?;
@@ -1135,7 +1132,7 @@ fn gog_gallery(product: &GogProduct) -> ArtworkGallery {
 
 async fn wikipedia_gallery(page_id: u64) -> Result<ArtworkGallery, String> {
     let url = format!(
-        "{WIKIPEDIA_API}?action=query&pageids={page_id}&prop=pageimages%7Cinfo&piprop=original&inprop=url&format=json&origin=*"
+        "{WIKIPEDIA_API}?action=query&pageids={page_id}&prop=pageimages%7Cinfo&piprop=original&pilicense=any&inprop=url&format=json&origin=*"
     );
     let document = json_request(&url, "a Wikipedia").await?;
     let page = document

@@ -850,6 +850,21 @@ export async function connectGoogleDrive(): Promise<AppConfig> {
   return invoke<AppConfig>("connect_google_drive");
 }
 
+export async function disconnectGoogleDrive(): Promise<AppConfig> {
+  if (!isTauri) {
+    await delay(320);
+    demoConfig.cloud = {
+      ...demoConfig.cloud,
+      enabled: false,
+      provider: "rclone",
+      remote: null,
+      autoSync: false
+    };
+    return demoConfig;
+  }
+  return invoke<AppConfig>("disconnect_google_drive");
+}
+
 function demoCloudStatus(gameId?: string | null): CloudStatus {
   const versions = gameId
     ? demoVersionsFor(gameId).map((version) => ({ id: version.id, size: version.bytes }))

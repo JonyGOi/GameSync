@@ -12,6 +12,7 @@ import {
   Image,
   KeyRound,
   LogIn,
+  LogOut,
   LoaderCircle,
   MonitorUp,
   PackageOpen,
@@ -39,6 +40,7 @@ import {
   cloudCredentialsStatus,
   cloudStatus,
   connectGoogleDrive,
+  disconnectGoogleDrive,
   ludusaviStatus,
   refreshLudusaviManifest,
   removeCloudCredentials,
@@ -103,6 +105,7 @@ export function SettingsPage({
   const [cloudForm, setCloudForm] = useState<CloudConfig | null>(config?.cloud ?? null);
   const [savingCloud, setSavingCloud] = useState(false);
   const [connectingDrive, setConnectingDrive] = useState(false);
+  const [disconnectingDrive, setDisconnectingDrive] = useState(false);
   const [cloudReport, setCloudReport] = useState<CloudStatus | null>(null);
   const [manifest, setManifest] = useState<ManifestStatus | null>(null);
   const [manifestBusy, setManifestBusy] = useState(false);
@@ -175,6 +178,25 @@ export function SettingsPage({
       onNotify("error", "Não foi possível conectar o Google Drive", message);
     } finally {
       setConnectingDrive(false);
+    }
+  }
+
+  async function disconnectDrive() {
+    setDisconnectingDrive(true);
+    setDriveError(null);
+    try {
+      const updated = await disconnectGoogleDrive();
+      onConfig(updated);
+      setCloudForm(updated.cloud);
+      setCredentials(await cloudCredentialsStatus().catch(() => null));
+      setCloudReport(await cloudStatus().catch(() => null));
+      onNotify("success", "Google Drive desconectado", "O token do Google foi removido deste computador.");
+    } catch (reason) {
+      const message = messageOf(reason) ?? "Não foi possível sair da conta do Google Drive.";
+      setDriveError(message);
+      onNotify("error", "Não foi possível desconectar o Google Drive", message);
+    } finally {
+      setDisconnectingDrive(false);
     }
   }
 
@@ -293,9 +315,7 @@ export function SettingsPage({
     });
   }
 
-  const driveConnected = Boolean(
-    cloudForm?.remote === "gamesync-drive:" && credentials?.configured
-  );
+  const driveConnected = cloudForm?.remote === "gamesync-drive:";
 
   return (
     <div className="settings-page">
@@ -559,19 +579,42 @@ export function SettingsPage({
                   <strong>{driveConnected ? "Google Drive conectado" : "Entrar com o Google Drive"}</strong>
                   <span>
                     {driveConnected
-                      ? "Seus saves já podem ser enviados para a nuvem. Use o botão ao lado para renovar o acesso."
+                      ? "Sua conta está conectada e os saves já podem ser enviados para a nuvem. Clique em Sair para desconectar."
                       : "O navegador abre a tela de autorização do Google. O token fica guardado no cofre do sistema."}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className="button button--primary button--small"
-                  onClick={() => void connectDrive()}
-                  disabled={connectingDrive || savingCloud}
-                >
-                  {connectingDrive ? <LoaderCircle size={16} className="spin" /> : <LogIn size={16} />}
-                  {connectingDrive ? "Aguardando…" : driveConnected ? "Reconectar" : "Entrar com Google"}
-                </button>
+                {driveConnected ? (
+                  <div className="cloud-connect__actions">
+                    <button
+                      type="button"
+                      className="button button--ghost button--tiny"
+                      onClick={() => void connectDrive()}
+                      disabled={connectingDrive || disconnectingDrive || savingCloud}
+                    >
+                      {connectingDrive ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}
+                      {connectingDrive ? "Aguardando…" : "Reconectar"}
+                    </button>
+                    <button
+                      type="button"
+                      className="button button--secondary button--small"
+                      onClick={() => void disconnectDrive()}
+                      disabled={connectingDrive || disconnectingDrive || savingCloud}
+                    >
+                      {disconnectingDrive ? <LoaderCircle size={15} className="spin" /> : <LogOut size={15} />}
+                      {disconnectingDrive ? "Saindo…" : "Sair"}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="button button--primary button--small"
+                    onClick={() => void connectDrive()}
+                    disabled={connectingDrive || disconnectingDrive || savingCloud}
+                  >
+                    {connectingDrive ? <LoaderCircle size={16} className="spin" /> : <LogIn size={16} />}
+                    {connectingDrive ? "Aguardando…" : "Entrar com Google"}
+                  </button>
+                )}
               </div>
 
               {connectingDrive && (

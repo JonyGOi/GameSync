@@ -93,6 +93,7 @@ pub fn run() {
             commands::refresh_ludusavi_manifest,
             commands::save_cloud_settings,
             commands::connect_google_drive,
+            commands::disconnect_google_drive,
             commands::cloud_status,
             commands::cloud_sync_game,
             commands::cloud_download_version,

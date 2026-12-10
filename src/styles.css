@@ -2669,6 +2669,7 @@ select:focus-visible,
 .cloud-connect strong { display: block; font-size: 12px; font-weight: 650; }
 .cloud-connect__copy span { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; line-height: 1.5; }
 .cloud-connect .button { flex-shrink: 0; white-space: nowrap; }
+.cloud-connect__actions { display: flex; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 
 .cloud-wait {
   display: flex;
@@ -2749,6 +2750,8 @@ select:focus-visible,
   .onboarding__hint { order: 3; max-width: none; }
   .cloud-connect { align-items: flex-start; flex-direction: column; }
   .cloud-connect .button { width: 100%; justify-content: center; }
+  .cloud-connect__actions { width: 100%; }
+  .cloud-connect__actions .button { flex: 1; }
   .cloud-error { flex-wrap: wrap; }
   .library-bulk { width: 100%; justify-content: center; }
   .library-bulk-progress { max-width: 100%; }

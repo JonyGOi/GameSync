@@ -622,6 +622,22 @@ pub async fn connect_google_drive(app: AppHandle) -> Result<AppConfig, String> {
 }
 
 #[tauri::command]
+pub fn disconnect_google_drive(app: AppHandle) -> Result<AppConfig, String> {
+    crate::saves::rclone::remove_google_drive_token()?;
+    let mut config = config::load(&app)?;
+    if config.cloud.remote.as_deref() == Some("gamesync-drive:") {
+        config.cloud.remote = None;
+        config.cloud.enabled = false;
+        config.cloud.auto_sync = false;
+        if config.cloud.provider == "google-drive" {
+            config.cloud.provider = "rclone".to_string();
+        }
+    }
+    config::save(&app, &config)?;
+    Ok(config)
+}
+
+#[tauri::command]
 pub fn cloud_status(
     app: AppHandle,
     game_id: Option<String>,

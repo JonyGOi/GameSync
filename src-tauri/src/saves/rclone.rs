@@ -332,6 +332,33 @@ pub fn save_google_drive_token(token: &serde_json::Value) -> Result<(), String> 
     crate::security::set_cloud_credentials(&upsert_remote(&existing, &block))
 }
 
+fn remove_remote(existing: &str, remote: &str) -> String {
+    let header = format!("[{remote}]");
+    let mut output = Vec::new();
+    let mut inside = false;
+    for line in existing.lines() {
+        if line.trim().starts_with('[') {
+            inside = line.trim() == header;
+        }
+        if !inside {
+            output.push(line.to_string());
+        }
+    }
+    output.join("\n").trim_end().to_string()
+}
+
+pub fn remove_google_drive_token() -> Result<(), String> {
+    let Some(existing) = crate::security::cloud_credentials()? else {
+        return Ok(());
+    };
+    let remaining = remove_remote(&existing, GOOGLE_DRIVE_REMOTE);
+    if remaining.is_empty() {
+        crate::security::delete_cloud_credentials()
+    } else {
+        crate::security::set_cloud_credentials(&format!("{remaining}\n"))
+    }
+}
+
 fn run(app: &AppHandle, config: &CloudConfig, arguments: &[String]) -> Result<String, String> {
     let binary = locate_binary(app, config).ok_or_else(|| {
         "O rclone não foi encontrado. Instale o rclone ou informe o caminho nas configurações."
@@ -651,6 +678,19 @@ mod tests {
         let output = "Paste the following into your remote machine --->\n{\"access_token\":\"a\",\"refresh_token\":\"r\",\"expiry\":\"2030-01-01T00:00:00Z\"}\n<---End paste";
         let token = extract_oauth_token(output).unwrap();
         assert_eq!(token["refresh_token"], "r");
+    }
+
+    #[test]
+    fn google_remote_removal_keeps_other_sections() {
+        let existing =
+            "[outro]\ntype = s3\n\n[gamesync-drive]\ntype = drive\ntoken = {\"old\":true}\n";
+        let remaining = remove_remote(existing, GOOGLE_DRIVE_REMOTE);
+        assert!(remaining.contains("[outro]\ntype = s3"));
+        assert!(!remaining.contains("gamesync-drive"));
+        assert_eq!(
+            remove_remote("[gamesync-drive]\ntype = drive\n", GOOGLE_DRIVE_REMOTE),
+            ""
+        );
     }
 
     #[test]
