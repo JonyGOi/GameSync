@@ -1907,11 +1907,86 @@ pub async fn source_gallery(
             }
             Ok(youtube_gallery(external_id))
         }
-        "Imagens" => web_gallery(external_id).await,
+        "Imagens" => {
+            let mut gallery = web_gallery(external_id).await?;
+            localize_web_assets(app, &mut gallery).await?;
+            Ok(gallery)
+        }
         _ => Err(format!("Fonte de artes desconhecida: {source}")),
     }
 }
 
+
+/// Baixa as imagens da web para o cache local e troca a URL remota pelo
+/// caminho do arquivo: o WebView só mostra arquivos locais e os hosts fixos
+/// do CSP, então sem isso a grade ficaria com imagens quebradas.
+async fn localize_web_assets(app: &AppHandle, gallery: &mut ArtworkGallery) -> Result<(), String> {
+    let buckets = [
+        &mut gallery.grid,
+        &mut gallery.hero,
+        &mut gallery.logo,
+        &mut gallery.icon,
+    ];
+    let mut targets: Vec<String> = Vec::new();
+    for bucket in buckets {
+        for asset in bucket.iter() {
+            if !targets.iter().any(|url| url == &asset.url) {
+                targets.push(asset.url.clone());
+            }
+        }
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent(BROWSER_AGENT)
+        .build()
+        .map_err(|error| format!("Não foi possível preparar o download: {error}"))?;
+    let mut local: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for url in targets {
+        let response = match client.get(&url).send().await {
+            Ok(response) if response.status().is_success() => response,
+            _ => continue,
+        };
+        let Ok(bytes) = response.bytes().await else {
+            continue;
+        };
+        if bytes.len() < 1024 || bytes.len() as u64 > MAX_IMAGE_BYTES {
+            continue;
+        }
+        let hash = hex::encode(Sha256::digest(url.as_bytes()));
+        let dir = crate::paths::cache_dir(app)
+            .map_err(|error| format!("Não foi possível abrir o cache: {error}"))?
+            .join("web");
+        if std::fs::create_dir_all(&dir).is_err() {
+            continue;
+        }
+        let extension = if url.to_lowercase().contains(".png") {
+            "png"
+        } else if url.to_lowercase().contains(".webp") {
+            "webp"
+        } else {
+            "jpg"
+        };
+        let path = dir.join(format!("{}.{extension}", &hash[..32]));
+        if std::fs::write(&path, &bytes).is_ok() {
+            local.insert(url, path.to_string_lossy().to_string());
+        }
+    }
+    let buckets = [
+        &mut gallery.grid,
+        &mut gallery.hero,
+        &mut gallery.logo,
+        &mut gallery.icon,
+    ];
+    for bucket in buckets {
+        for asset in bucket.iter_mut() {
+            if let Some(path) = local.get(&asset.url) {
+                asset.thumb = path.clone();
+                asset.url = path.clone();
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Monta a galeria a partir das imagens da web: capas verticais no grid,
 /// banners no hero e arquivos com transparência como logo.

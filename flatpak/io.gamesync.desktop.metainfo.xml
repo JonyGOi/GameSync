@@ -17,6 +17,11 @@
   </developer>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.3.4" date="2026-12-10">
+      <description>
+        <p>As capas encontradas em sites especializados voltaram a aparecer na galeria, agora baixadas e guardadas no computador. O rodapé da galeria de artes não fica mais fora da tela em janelas baixas, e os cards não se sobrepõem.</p>
+      </description>
+    </release>
     <release version="1.3.3" date="2026-12-10">
       <description>
         <p>Capas encontradas também em sites especializados quando a Steam, a GOG e a Wikipedia não têm nada, sempre no formato certo para não ficar cortada, e agora é possível ocultar jogos da biblioteca, mostrando todos de novo em Configurações. A rolagem da página voltou a funcionar ao sair de Saves.</p>

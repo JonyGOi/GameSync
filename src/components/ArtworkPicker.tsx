@@ -361,7 +361,12 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
                     aria-pressed={active}
                     title={`${asset.style || "arte"} · ${asset.width}×${asset.height} · ${asset.upvotes} votos`}
                   >
-                    <img src={asset.thumb || asset.url} alt="" loading="lazy" draggable={false} />
+                    <img
+                      src={artworkUrl(asset.thumb || asset.url) ?? undefined}
+                      alt=""
+                      loading="lazy"
+                      draggable={false}
+                    />
                     <span className="artwork-tile__meta">
                       <span>{asset.width}×{asset.height}</span>
                       <span>{asset.style || "oficial"}</span>
