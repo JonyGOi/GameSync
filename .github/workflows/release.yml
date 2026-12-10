@@ -99,10 +99,14 @@ jobs:
           pattern: GameSync-*
           merge-multiple: true
       - name: Checksums
+        shell: bash
         run: |
           cd artifacts
-          find . -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > /tmp/SHA256SUMS.txt
-          mv /tmp/SHA256SUMS.txt .
+          while IFS= read -r -d '' file; do
+            hash=$(sha256sum "$file" | cut -d' ' -f1)
+            printf '%s  %s\n' "$hash" "$(basename "$file")"
+          done < <(find . -type f ! -name SHA256SUMS.txt -print0 | sort -z) > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
