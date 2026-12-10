@@ -53,6 +53,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::scan_games,
+            commands::scan_game_folder,
             commands::get_config,
             commands::add_manual_folders,
             commands::remove_manual_folder,

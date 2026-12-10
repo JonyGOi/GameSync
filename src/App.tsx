@@ -28,6 +28,7 @@ import { ArtworkPicker } from "./components/ArtworkPicker";
 import { SteamPage } from "./components/SteamPage";
 import { SaveManager } from "./components/SaveManager";
 import { ArchiveExportDialog, ArchiveImportDialog } from "./components/ArchiveDialog";
+import { FolderScanDialog } from "./components/FolderScanDialog";
 import {
   addGamesToSteam,
   addManualFolders,
@@ -107,6 +108,7 @@ export default function App() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [archiveExportOpen, setArchiveExportOpen] = useState(false);
   const [archiveImportPath, setArchiveImportPath] = useState<string | null>(null);
+  const [folderScanOpen, setFolderScanOpen] = useState(false);
   useEffect(() => {
     void loadLibrary(true);
   }, []);
@@ -291,6 +293,21 @@ export default function App() {
     }
   }
 
+  async function handleFolderScanAdded(nextReport: ScanReport, count: number) {
+    setReport(nextReport);
+    setFolderScanOpen(false);
+    try {
+      setConfig(await getConfig());
+    } catch {
+      // A biblioteca já foi atualizada; a configuração é apenas complementar.
+    }
+    pushToast(
+      "success",
+      "Jogos adicionados",
+      `${pluralize(count, "jogo entrou", "jogos entraram")} na biblioteca. Abra um jogo para localizar e proteger os saves.`
+    );
+  }
+
   async function handleRemoveFolder(path: string) {
     if (!window.confirm(`Remover a pasta manual "${path}" da biblioteca?`)) return;
     setBusy(true);
@@ -436,6 +453,15 @@ export default function App() {
                   >
                     <Upload size={17} />
                     Importar ZIP
+                  </button>
+                  <button
+                    type="button"
+                    className="button button--secondary"
+                    onClick={() => setFolderScanOpen(true)}
+                    disabled={busy}
+                  >
+                    <Folder size={17} />
+                    Varrer pasta
                   </button>
                   <button
                     type="button"
@@ -674,6 +700,7 @@ export default function App() {
                   busy={busy}
                   onScan={() => void loadLibrary(false)}
                   onAddFolder={handleAddFolder}
+                  onScanFolder={() => setFolderScanOpen(true)}
                   onClearFilters={clearFilters}
                 />
               ) : filteredGames.length === 0 ? (
@@ -682,6 +709,7 @@ export default function App() {
                   busy={busy}
                   onScan={() => void loadLibrary(false)}
                   onAddFolder={handleAddFolder}
+                  onScanFolder={() => setFolderScanOpen(true)}
                   onClearFilters={clearFilters}
                 />
               ) : (
@@ -777,6 +805,15 @@ export default function App() {
           onClose={() => setArchiveImportPath(null)}
           onNotify={pushToast}
           onImported={refreshLibrary}
+        />
+      )}
+
+      {folderScanOpen && (
+        <FolderScanDialog
+          games={games}
+          onClose={() => setFolderScanOpen(false)}
+          onAdded={(nextReport, count) => void handleFolderScanAdded(nextReport, count)}
+          onNotify={pushToast}
         />
       )}
 

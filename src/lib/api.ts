@@ -13,6 +13,7 @@ import type {
   CloudConfig,
   CloudCredentialsStatus,
   CloudStatus,
+  FolderScanReport,
   Game,
   GameSaves,
   LauncherId,
@@ -93,6 +94,24 @@ export async function scanGames(): Promise<ScanReport> {
   return invoke<ScanReport>("scan_games");
 }
 
+export async function scanGameFolder(path: string): Promise<FolderScanReport> {
+  if (!isTauri) {
+    await delay(520);
+    return {
+      root: path,
+      games: DEMO_GAMES.filter((game) => game.executable).slice(0, 7).map((game) => ({
+        path: game.installPath,
+        name: game.name,
+        executable: game.executable!,
+        kind: game.launcher === "steam" ? "Steam" : "Executável"
+      })),
+      scannedDirectories: 428,
+      truncated: false
+    };
+  }
+  return invoke<FolderScanReport>("scan_game_folder", { path });
+}
+
 export async function addManualFolders(paths: string[]): Promise<ScanReport> {
   if (!isTauri) {
     throw new Error(
@@ -119,6 +138,20 @@ export async function getConfig(): Promise<AppConfig> {
     return { ...demoConfig, manualFolders: [...demoManualFolders] };
   }
   return invoke<AppConfig>("get_config");
+}
+
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauri) {
+    await delay(180);
+    return "D:\\Games";
+  }
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selection = await open({
+    directory: true,
+    multiple: false,
+    title: "Escolha a pasta que contém seus jogos"
+  });
+  return typeof selection === "string" ? selection : null;
 }
 
 export async function pickFolders(): Promise<string[]> {

@@ -614,7 +614,7 @@ export function SettingsPage({
             <span className="settings-icon"><ShieldCheck size={19} /></span>
             <div>
               <h2>Sobre esta build</h2>
-              <p>GameSync 1.0.0 · Tauri 2 + React · Windows e Linux</p>
+              <p>GameSync 1.1.0 · Tauri 2 + React · Windows e Linux</p>
             </div>
           </div>
           <p className="settings-hint">

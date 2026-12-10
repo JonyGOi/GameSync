@@ -43,6 +43,20 @@ export interface ScanReport {
   manualFolders: string[];
 }
 
+export interface FolderScanCandidate {
+  path: string;
+  name: string;
+  executable: string;
+  kind: string;
+}
+
+export interface FolderScanReport {
+  root: string;
+  games: FolderScanCandidate[];
+  scannedDirectories: number;
+  truncated: boolean;
+}
+
 export interface ArtworkFilters {
   dimensions: string[];
   styles: string[];

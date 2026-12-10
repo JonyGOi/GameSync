@@ -1,3 +1,4 @@
+pub mod folder_scan;
 mod model;
 pub mod scanners;
 mod util;

@@ -14,6 +14,17 @@ pub fn scan_games(app: AppHandle) -> Result<ScanReport, String> {
 }
 
 #[tauri::command]
+pub async fn scan_game_folder(
+    path: String,
+) -> Result<crate::games::folder_scan::FolderScanReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::games::folder_scan::scan(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|error| format!("A varredura foi interrompida: {error}"))?
+}
+
+#[tauri::command]
 pub fn get_config(app: AppHandle) -> Result<AppConfig, String> {
     config::load(&app)
 }
@@ -56,7 +67,9 @@ pub fn add_manual_folders(app: AppHandle, paths: Vec<String>) -> Result<ScanRepo
 
     config::save(&app, &config)?;
     log::info!("Pastas manuais atualizadas: {:?}", config.manual_folders);
-    Ok(games::scan_all(&config.manual_folders))
+    let mut report = games::scan_all(&config.manual_folders);
+    crate::metadata::apply_config(&mut report.games, &config);
+    Ok(report)
 }
 
 #[tauri::command]
@@ -67,7 +80,9 @@ pub fn remove_manual_folder(app: AppHandle, path: String) -> Result<ScanReport, 
         .retain(|existing| !existing.eq_ignore_ascii_case(&path));
     config::save(&app, &config)?;
     log::info!("Pasta manual removida: {path}");
-    Ok(games::scan_all(&config.manual_folders))
+    let mut report = games::scan_all(&config.manual_folders);
+    crate::metadata::apply_config(&mut report.games, &config);
+    Ok(report)
 }
 #[tauri::command]
 pub fn steamgriddb_status() -> Result<crate::metadata::SteamGridDbStatus, String> {

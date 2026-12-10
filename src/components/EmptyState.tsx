@@ -1,10 +1,11 @@
-import { FolderPlus, Gamepad2, RefreshCw, SearchX } from "lucide-react";
+import { Folder, FolderPlus, Gamepad2, RefreshCw, SearchX } from "lucide-react";
 
 interface EmptyStateProps {
   filtered: boolean;
   busy: boolean;
   onScan: () => void;
   onAddFolder: () => void;
+  onScanFolder: () => void;
   onClearFilters: () => void;
 }
 
@@ -13,6 +14,7 @@ export function EmptyState({
   busy,
   onScan,
   onAddFolder,
+  onScanFolder,
   onClearFilters
 }: EmptyStateProps) {
   if (filtered) {
@@ -46,7 +48,11 @@ export function EmptyState({
           <RefreshCw size={16} className={busy ? "spin" : ""} />
           Escanear agora
         </button>
-        <button type="button" className="button button--secondary" onClick={onAddFolder}>
+        <button type="button" className="button button--secondary" onClick={onScanFolder}>
+          <Folder size={16} />
+          Varrer pasta
+        </button>
+        <button type="button" className="button button--ghost" onClick={onAddFolder}>
           <FolderPlus size={16} />
           Adicionar pasta
         </button>

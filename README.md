@@ -12,7 +12,7 @@
   ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)
   ![Rust](https://img.shields.io/badge/Rust-1.77%2B-000000?logo=rust)
   ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111)
-  ![Versão](https://img.shields.io/badge/versão-1.0.0-b8f35a)
+  ![Versão](https://img.shields.io/badge/versão-1.1.0-b8f35a)
   ![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-b8f35a)
 
   [Baixar a versão mais recente](https://github.com/JonyGOi/GameSync/releases/latest)
@@ -30,6 +30,7 @@ sincronização em nuvem e backup ZIP. Nada exige privilégios de administrador.
 | Recurso | O que faz |
 | --- | --- |
 | **Biblioteca** | Steam, Epic (Heroic/Legendary), GOG, EA App, Ubisoft Connect, Xbox/Game Pass, Battle.net, itch.io e pastas manuais |
+| **Descoberta** | Varredura de uma pasta com detecção de jogos e seleção individual antes de adicionar à biblioteca |
 | **Artes** | Busca, galerias e aplicação de capas na SteamGridDB API v2, com cache e escolha automática |
 | **Steam** | Cria e remove atalhos em `shortcuts.vdf`, grava AppID estável, capas e configuração de Proton |
 | **Saves** | Mapeamento Ludusavi, caminhos Proton/Wine, snapshots locais, restauração por jogo/local e detecção de conflitos |
@@ -42,7 +43,7 @@ Os instaladores ficam em [Releases](https://github.com/JonyGOi/GameSync/releases
 
 ### Windows 10/11
 
-1. Baixe `GameSync_1.0.0_x64-setup.exe` (NSIS) ou o `.msi`.
+1. Baixe `GameSync_1.1.0_x64-setup.exe` (NSIS) ou o `.msi`.
 2. Execute o instalador. A instalação é **por usuário**, sem UAC.
 3. Abra o GameSync pelo menu Iniciar.
 
@@ -52,7 +53,7 @@ pelo [site da Microsoft](https://developer.microsoft.com/microsoft-edge/webview2
 
 ### Windows portátil (arquivo único)
 
-Baixe `GameSync_1.0.0_x64_portable.exe` e execute de qualquer pasta. Não há instalador,
+Baixe `GameSync_1.1.0_x64_portable.exe` e execute de qualquer pasta. Não há instalador,
 UAC nem arquivos auxiliares: o executável já contém a interface, o ícone e o rclone.
 
 O modo portátil grava configuração, cache, snapshots, artworks, logs e o rclone extraído
@@ -65,14 +66,14 @@ WebView2, presente no Windows 11 e na maioria dos Windows 10 atualizados.
 **AppImage** (recomendado para Bazzite):
 
 ```bash
-chmod +x GameSync_1.0.0_amd64.AppImage
-./GameSync_1.0.0_amd64.AppImage
+chmod +x GameSync_1.1.0_amd64.AppImage
+./GameSync_1.1.0_amd64.AppImage
 ```
 
 **Flatpak** (instalação por usuário, sem sudo):
 
 ```bash
-flatpak install --user GameSync_1.0.0_x86_64.flatpak
+flatpak install --user GameSync_1.1.0_x86_64.flatpak
 flatpak run io.gamesync.desktop
 ```
 
@@ -86,9 +87,28 @@ porta `org.freedesktop.secrets` para o cofre de credenciais. Nenhuma etapa preci
 ## Primeiros passos
 
 1. Abra o app e clique em **Escanear jogos**. A varredura é somente leitura.
-2. Use a busca, os filtros por launcher, **Na Steam** e **Com saves**, e a ordenação.
-3. Abra um jogo para ver detalhes, escolher arte, criar atalho ou gerenciar saves.
-4. Em **Configurações**, configure SteamGridDB, rclone e as opções de backup.
+2. Se algum jogo estiver fora dos launchers, use **Varrer pasta** e escolha a pasta que
+   contém as instalações. Revise os jogos encontrados e marque apenas os que deseja.
+3. Use a busca, os filtros por launcher, **Na Steam** e **Com saves**, e a ordenação.
+4. Abra um jogo para ver detalhes, escolher arte, criar atalho ou gerenciar saves.
+5. Em **Configurações**, configure SteamGridDB, rclone e as opções de backup.
+
+### Varrer uma pasta
+
+A varredura desce até seis níveis, ignora instaladores, redistribuíveis, caches e pastas
+de ferramentas como Proton, e agrupa executáveis da mesma instalação em um único jogo.
+Ela também reconhece jogos portáteis, pastas da Steam, Epic e GOG, além de estruturas
+comuns como `bin/win64`, Unity e Unreal Engine.
+
+1. Clique em **Varrer pasta** no topo da biblioteca.
+2. Escolha a pasta que contém os jogos — por exemplo `D:\Games` ou
+   `D:\SteamLibrary\steamapps\common`.
+3. Confira a lista. Jogos já presentes na biblioteca aparecem desabilitados.
+4. Marque os jogos desejados e clique em **Adicionar jogos**.
+
+Os jogos escolhidos entram como pastas manuais e podem ser removidos individualmente em
+**Configurações → Pastas manuais**. A varredura não altera nenhum arquivo; os saves são
+localizados pelo Ludusavi quando você abre o gerenciador de saves do jogo.
 
 ### SteamGridDB
 
@@ -192,8 +212,8 @@ npm run tauri build
 
 Artefatos em `src-tauri/target/release/bundle/`:
 
-- Windows: `nsis/GameSync_1.0.0_x64-setup.exe`, `msi/GameSync_1.0.0_x64_en-US.msi` e o portátil `GameSync_1.0.0_x64_portable.exe`;
-- Linux: `appimage/GameSync_1.0.0_amd64.AppImage` e `deb/GameSync_1.0.0_amd64.deb`.
+- Windows: `nsis/GameSync_1.1.0_x64-setup.exe`, `msi/GameSync_1.1.0_x64_en-US.msi` e o portátil `GameSync_1.1.0_x64_portable.exe`;
+- Linux: `appimage/GameSync_1.1.0_amd64.AppImage` e `deb/GameSync_1.1.0_amd64.deb`.
 
 Para gerar apenas o executável portátil (Windows, com `rclone.exe` em
 `src-tauri/resources/`):
@@ -203,7 +223,7 @@ npm run build:portable
 ```
 
 O resultado fica em `src-tauri/target/release/gamesync.exe`; o CI o publica renomeado
-como `GameSync_1.0.0_x64_portable.exe`.
+como `GameSync_1.1.0_x64_portable.exe`.
 
 O workflow `.github/workflows/release.yml` compila Windows (instaladores e portátil),
 AppImage, `.deb` e Flatpak,
@@ -212,7 +232,7 @@ enviada. Para gerar o Flatpak localmente:
 
 ```bash
 flatpak-builder --user --force-clean --repo=flatpak-repo build-dir flatpak/io.gamesync.desktop.yml
-flatpak build-bundle flatpak-repo GameSync_1.0.0_x86_64.flatpak io.gamesync.desktop
+flatpak build-bundle flatpak-repo GameSync_1.1.0_x86_64.flatpak io.gamesync.desktop
 ```
 
 Copie o binário para `flatpak/gamesync`, o rclone para `flatpak/rclone` e o ícone para

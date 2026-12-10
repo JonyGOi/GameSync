@@ -12,10 +12,11 @@ pub fn stable_id(launcher: Launcher, install_path: &str) -> String {
 }
 
 pub fn normalize_for_compare(path: &str) -> String {
-    let replaced = path.replace('\\', "/");
+    let cleaned = clean_windows_path(path);
+    let replaced = cleaned.replace('\\', "/");
     #[cfg(windows)]
     {
-        return replaced.trim_end_matches('/').to_lowercase();
+        replaced.trim_end_matches('/').to_lowercase()
     }
     #[cfg(not(windows))]
     {
@@ -23,11 +24,26 @@ pub fn normalize_for_compare(path: &str) -> String {
     }
 }
 
+pub fn clean_windows_path(path: &str) -> String {
+    #[cfg(windows)]
+    {
+        if let Some(rest) = path.strip_prefix("\\\\?\\UNC\\") {
+            return format!("\\\\{rest}");
+        }
+        if let Some(rest) = path.strip_prefix("\\\\?\\") {
+            return rest.to_string();
+        }
+    }
+    path.to_string()
+}
+
 pub fn canonical_display(path: &Path) -> String {
-    path.canonicalize()
+    let raw = path
+        .canonicalize()
         .unwrap_or_else(|_| path.to_path_buf())
         .display()
-        .to_string()
+        .to_string();
+    clean_windows_path(&raw)
 }
 
 pub fn humanize_folder_name(path: &Path) -> String {
@@ -80,6 +96,16 @@ mod tests {
         let different = stable_id(Launcher::Epic, "/games/Portal 2");
         assert_eq!(first, second);
         assert_ne!(first, different);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn strips_verbatim_prefixes_from_display_paths() {
+        assert_eq!(clean_windows_path("\\\\?\\D:\\Games"), "D:\\Games");
+        assert_eq!(
+            clean_windows_path("\\\\?\\UNC\\server\\share"),
+            "\\\\server\\share"
+        );
     }
 
     #[test]
