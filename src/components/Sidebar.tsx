@@ -77,7 +77,7 @@ export function Sidebar({ page, onNavigate, gameCount, onBackupZip, onCloud }: S
         <Settings2 size={18} />
         <span>Configurações</span>
       </button>
-      <div className="sidebar-version">GameSync v1.2.0</div>
+      <div className="sidebar-version">GameSync v{__APP_VERSION__}</div>
     </aside>
   );
 }

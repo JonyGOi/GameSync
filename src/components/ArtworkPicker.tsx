@@ -25,6 +25,7 @@ import {
   steamGridDbAssets,
   steamGridDbGallery
 } from "../lib/api";
+import { lockPageScroll } from "../lib/scrollLock";
 
 interface ArtworkPickerProps {
   game: Game;
@@ -70,11 +71,10 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
       if (event.key === "Escape" && !applying) onClose();
     };
     document.addEventListener("keydown", onKeyDown);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const unlock = lockPageScroll();
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
+      unlock();
     };
   }, [applying, onClose]);
 

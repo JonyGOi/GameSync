@@ -21,7 +21,8 @@ import {
   ShieldCheck,
   Trash2,
   TriangleAlert,
-  Wand2
+  Wand2,
+  EyeOff
 } from "lucide-react";
 import type {
   AppConfig,
@@ -78,6 +79,7 @@ interface SettingsPageProps {
   onConfig: (config: AppConfig) => void;
   onLibraryRefresh: () => Promise<void>;
   onShowOnboarding: () => void;
+  onUnhideAll: () => void;
   focusCloud?: number;
   onNotify: (kind: "success" | "error" | "info", title: string, description?: string) => void;
 }
@@ -93,6 +95,7 @@ export function SettingsPage({
   onConfig,
   onLibraryRefresh,
   onShowOnboarding,
+  onUnhideAll,
   focusCloud = 0,
   onNotify
 }: SettingsPageProps) {
@@ -781,7 +784,7 @@ export function SettingsPage({
             <span className="settings-icon"><ShieldCheck size={19} /></span>
             <div>
               <h2>Sobre esta build</h2>
-              <p>GameSync 1.3.2 · Tauri 2 + React · Windows e Linux</p>
+              <p>GameSync 1.3.3 · Tauri 2 + React · Windows e Linux</p>
             </div>
           </div>
           <p className="settings-hint">
@@ -805,6 +808,27 @@ export function SettingsPage({
             <Wand2 size={15} /> Rever apresentação
           </button>
         </section>
+
+        {(config?.metadata.hiddenGames.length ?? 0) > 0 && (
+          <section className="settings-card">
+            <div className="settings-card__heading">
+              <span className="settings-icon"><EyeOff size={19} /></span>
+              <div>
+                <h2>Jogos ocultos</h2>
+                <p>
+                  {config?.metadata.hiddenGames.length}{" "}
+                  {config?.metadata.hiddenGames.length === 1 ? "jogo escondido" : "jogos escondidos"} da biblioteca.
+                </p>
+              </div>
+            </div>
+            <p className="settings-hint">
+              Os jogos continuam no PC e podem ser mostrados de novo a qualquer momento.
+            </p>
+            <button type="button" className="button button--secondary button--small" onClick={onUnhideAll} disabled={busy}>
+              <Eye size={15} /> Mostrar todos de novo
+            </button>
+          </section>
+        )}
       </div>
     </div>
   );

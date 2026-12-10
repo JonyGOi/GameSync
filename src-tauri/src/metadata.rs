@@ -20,8 +20,10 @@ const STEAM_ASSETS: &str = "https://shared.akamai.steamstatic.com/store_item_ass
 const GOG_CATALOG: &str = "https://catalog.gog.com/v1/catalog";
 const WIKIPEDIA_API: &str = "https://en.wikipedia.org/w/api.php";
 const YOUTUBE_SEARCH: &str = "https://www.youtube.com/results";
+const BING_IMAGES: &str = "https://www.bing.com/images/search";
+const BROWSER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const YOUTUBE_IMAGE: &str = "https://i.ytimg.com/vi";
-const USER_AGENT: &str = "GameSync/1.3.2 (+https://github.com/JonyGOi/GameSync)";
+const USER_AGENT: &str = "GameSync/1.3.3 (+https://github.com/JonyGOi/GameSync)";
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60 * 12);
 const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
 
@@ -499,6 +501,9 @@ pub async fn gallery_filtered(
     };
     fetch_assets(app, endpoint, sgdb_game_id, &filters).await
 }
+
+/// Nota mínima para uma fonte aparecer na lista de artes.
+const MIN_SOURCE_SCORE: i32 = 300;
 
 fn normalized_title(value: &str) -> String {
     value
@@ -1198,6 +1203,10 @@ pub async fn search_sources(
     let mut scored: Vec<(i32, ArtworkSourceMatch)> = Vec::new();
     let mut seen = BTreeSet::new();
     let mut push = |score: i32, item: ArtworkSourceMatch| {
+        // Semelhança fraca (ex.: "Fall Guys" x "Family Guy") só polui a lista.
+        if score < MIN_SOURCE_SCORE {
+            return;
+        }
         let key = format!("{}:{}", item.source, normalized_title(&item.name));
         if seen.insert(key) {
             scored.push((score, item));
@@ -1268,6 +1277,23 @@ pub async fn search_sources(
         }
     }
 
+    // Sites especializados (via Bing) só aparecem quando a busca padrão não
+    // trouxe a capa certa: evita confundir "Fall Guys" com "Family Guy".
+    let has_strong = scored.iter().any(|(score, _)| *score >= 840);
+    if !has_strong {
+        scored.push((
+            780,
+            ArtworkSourceMatch {
+                source: "Imagens".to_string(),
+                external_id: format!("{term} cover art"),
+                name: format!("{term} (capas da web)"),
+                subtitle: Some("Sites de capas · via Bing Imagens".to_string()),
+                thumb: None,
+                verified: false,
+            },
+        ));
+    }
+
     scored.sort_by(|left, right| {
         right
             .0
@@ -1275,6 +1301,226 @@ pub async fn search_sources(
             .then_with(|| left.1.name.cmp(&right.1.name))
     });
     Ok(scored.into_iter().take(20).map(|(_, item)| item).collect())
+}
+
+// ---------- Bing Imagens (capas de sites especializados) ----------
+
+/// Uma imagem encontrada no Bing Imagens, já com as dimensões reais do arquivo.
+#[derive(Debug, Clone)]
+struct WebImage {
+    url: String,
+    width: u32,
+    height: u32,
+}
+
+/// Extrai as URLs originais (`murl`) da página de resultados do Bing.
+fn bing_image_urls(html: &str) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    for (marker, stop) in [
+        ("murl&quot;:&quot;", "&quot;"),
+        ("\"murl\":\"", "\""),
+    ] {
+        let mut cursor = 0;
+        while let Some(found) = html[cursor..].find(marker) {
+            let start = cursor + found + marker.len();
+            let rest = &html[start..];
+            let Some(end) = rest.find(stop) else {
+                break;
+            };
+            cursor = start;
+            if end == 0 || end > 600 {
+                continue;
+            }
+            let url = rest[..end].replace("\\/", "/").replace("&amp;", "&");
+            let lower = url.to_lowercase();
+            if !lower.starts_with("https://") {
+                continue;
+            }
+            if !(lower.contains(".jpg")
+                || lower.contains(".jpeg")
+                || lower.contains(".png")
+                || lower.contains(".webp"))
+            {
+                continue;
+            }
+            if lower.contains("bing.net")
+                || lower.contains("bing.com")
+                || lower.contains("gstatic.com")
+            {
+                continue;
+            }
+            if !urls.iter().any(|existing| existing == &url) {
+                urls.push(url);
+            }
+        }
+    }
+    urls
+}
+
+async fn bing_image_search(term: &str, limit: usize) -> Result<Vec<String>, String> {
+    let url = format!(
+        "{BING_IMAGES}?q={}&form=HDRSC2&first=1&qft=+filterui:imagesize-large",
+        encoded_query(term)
+    );
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(18))
+        .user_agent(BROWSER_AGENT)
+        .build()
+        .map_err(|error| format!("Não foi possível preparar a busca de imagens: {error}"))?;
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|error| format!("Falha na busca de imagens: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "A busca de imagens respondeu com HTTP {}.",
+            response.status().as_u16()
+        ));
+    }
+    let html = response
+        .text()
+        .await
+        .map_err(|error| format!("Não foi possível ler a busca de imagens: {error}"))?;
+    let mut urls = bing_image_urls(&html);
+    urls.truncate(limit);
+    Ok(urls)
+}
+
+/// Descobre largura e altura lendo apenas o cabeçalho PNG/JPEG/WebP, sem
+/// baixar a imagem inteira.
+async fn probe_image_size(url: &str) -> Option<(u32, u32)> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .user_agent(BROWSER_AGENT)
+        .build()
+        .ok()?;
+    let mut response = client.get(url).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    if response.content_length().unwrap_or(0) > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(64 * 1024);
+    while bytes.len() < 96 * 1024 {
+        if image_size_from_bytes(&bytes).is_some() {
+            break;
+        }
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                bytes.extend_from_slice(&chunk);
+                if bytes.len() as u64 > MAX_IMAGE_BYTES {
+                    return None;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    image_size_from_bytes(&bytes)
+}
+
+/// Lê as dimensões de um cabeçalho PNG, JPEG ou WebP.
+fn image_size_from_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() > 24 && bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+        let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+        return Some((width, height));
+    }
+    if bytes.len() > 30 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        if &bytes[12..16] == b"VP8X" {
+            let width = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
+            let height = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
+            return Some((width, height));
+        }
+        if &bytes[12..16] == b"VP8 " {
+            let width = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff) as u32;
+            let height = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff) as u32;
+            return Some((width, height));
+        }
+    }
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut index = 2;
+        // Precisa de 9 bytes a partir de `index` para ler o bloco SOF.
+        while index + 9 <= bytes.len() {
+            if bytes[index] != 0xFF {
+                index += 1;
+                continue;
+            }
+            let marker = bytes[index + 1];
+            // SOF0..SOF15, exceto DHT (C4), JPG (C8) e DAC (CC).
+            if (0xC0..=0xCF).contains(&marker) && marker != 0xC4 && marker != 0xC8 && marker != 0xCC
+            {
+                let height = u16::from_be_bytes([bytes[index + 5], bytes[index + 6]]) as u32;
+                let width = u16::from_be_bytes([bytes[index + 7], bytes[index + 8]]) as u32;
+                return Some((width, height));
+            }
+            let length = u16::from_be_bytes([bytes[index + 2], bytes[index + 3]]) as usize;
+            if length < 2 {
+                return None;
+            }
+            index += 2 + length;
+        }
+    }
+    None
+}
+
+/// Proporção e tamanho mínimo aceitos por tipo de arte.
+fn web_image_allowed(kind: &str, width: u32, height: u32) -> bool {
+    if width < 200 || height < 200 {
+        return false;
+    }
+    let ratio = width as f32 / height as f32;
+    match kind {
+        // Capa vertical: de 2:3 (0,67) a 4:5 (0,8), com folga.
+        "grid" => (0.60..=0.86).contains(&ratio) && width >= 400,
+        // Banner horizontal: de 16:9 a 21:9.
+        "hero" => (1.60..=2.30).contains(&ratio) && width >= 1280,
+        // Logo costuma vir com transparência e quase quadrado.
+        "logo" => (0.70..=1.40).contains(&ratio) && width >= 256,
+        "icon" => (0.80..=1.25).contains(&ratio),
+        _ => false,
+    }
+}
+
+/// Busca imagens e mantém só as que têm a proporção certa, para a arte não
+/// sair cortada na hora de aplicar.
+async fn web_image_candidates(term: &str) -> Vec<WebImage> {
+    let Ok(urls) = bing_image_search(term, 20).await else {
+        return Vec::new();
+    };
+    let targets: Vec<String> = urls.into_iter().take(16).collect();
+    let mut probes = Vec::with_capacity(targets.len());
+    for url in targets {
+        probes.push(async move {
+            let size = probe_image_size(&url).await;
+            (url, size)
+        });
+    }
+    let mut found = Vec::new();
+    for (url, size) in join_all(probes).await {
+        let Some((width, height)) = size else {
+            continue;
+        };
+        found.push(WebImage {
+            url,
+            width,
+            height,
+        });
+    }
+    found
+}
+
+async fn join_all<F>(futures: Vec<F>) -> Vec<F::Output>
+where
+    F: std::future::Future,
+{
+    let mut results = Vec::with_capacity(futures.len());
+    for future in futures {
+        results.push(future.await);
+    }
+    results
 }
 
 const YOUTUBE_ID_KEY: &str = "\"videoId\":\"";
@@ -1661,8 +1907,60 @@ pub async fn source_gallery(
             }
             Ok(youtube_gallery(external_id))
         }
+        "Imagens" => web_gallery(external_id).await,
         _ => Err(format!("Fonte de artes desconhecida: {source}")),
     }
+}
+
+
+/// Monta a galeria a partir das imagens da web: capas verticais no grid,
+/// banners no hero e arquivos com transparência como logo.
+async fn web_gallery(term: &str) -> Result<ArtworkGallery, String> {
+    let images = web_image_candidates(term).await;
+    remember_web_images(images.iter().map(|image| image.url.clone()));
+    if images.is_empty() {
+        return Err("Nenhuma imagem adequada foi encontrada.".to_string());
+    }
+    let clean_name = term
+        .trim_end_matches(" cover art")
+        .trim_end_matches(" box art")
+        .trim();
+    let mut gallery = empty_gallery(clean_name, None);
+    for image in images {
+        let url = image.url.clone();
+        let (width, height) = (image.width, image.height);
+        for kind in ["grid", "hero", "logo", "icon"] {
+            if !web_image_allowed(kind, width, height) {
+                continue;
+            }
+            let bucket = match kind {
+                "grid" => &mut gallery.grid,
+                "hero" => &mut gallery.hero,
+                "logo" => &mut gallery.logo,
+                _ => &mut gallery.icon,
+            };
+            if bucket.len() >= 12 {
+                continue;
+            }
+            if bucket.iter().any(|existing| existing.url == url) {
+                continue;
+            }
+            let mime = if url.to_lowercase().contains(".png") {
+                "image/png"
+            } else {
+                "image/jpeg"
+            };
+            bucket.push(ArtworkAsset {
+                mime: mime.to_string(),
+                style: if kind == "logo" { "png" } else { "capa" }.to_string(),
+                ..external_asset(&url, kind, width, height)
+            });
+        }
+    }
+    if gallery.grid.is_empty() && gallery.hero.is_empty() && gallery.logo.is_empty() {
+        return Err("As imagens encontradas não têm o tamanho adequado.".to_string());
+    }
+    Ok(gallery)
 }
 
 fn youtube_gallery(video_id: &str) -> ArtworkGallery {
@@ -1693,6 +1991,41 @@ fn youtube_gallery(video_id: &str) -> ArtworkGallery {
         180,
     ));
     gallery
+}
+
+
+/// Última alternativa antes do YouTube: capas de sites especializados via
+/// Bing, já filtradas por proporção para não sair cortadas.
+async fn fill_from_web(
+    app: &AppHandle,
+    game: &Game,
+    missing: &[String],
+) -> Result<Vec<String>, String> {
+    let gallery = web_gallery(&format!("{} cover art", game.name)).await?;
+    let mut selections = Vec::new();
+    let mut kinds = Vec::new();
+    for kind in missing {
+        let assets = match kind.as_str() {
+            "grid" => &gallery.grid,
+            "hero" => &gallery.hero,
+            "logo" => &gallery.logo,
+            "icon" => &gallery.icon,
+            _ => continue,
+        };
+        if let Some(asset) = assets.first() {
+            selections.push(SelectedArtwork {
+                asset_type: kind.clone(),
+                image_id: asset.id,
+                url: asset.url.clone(),
+            });
+            kinds.push(kind.clone());
+        }
+    }
+    if selections.is_empty() {
+        return Err("Nenhuma imagem adequada foi encontrada.".to_string());
+    }
+    apply_external_source(app, &game.id, "Imagens", selections).await?;
+    Ok(kinds)
 }
 
 async fn fill_from_youtube(
@@ -1915,6 +2248,35 @@ pub async fn auto_apply(
         }
     }
 
+    // Sites especializados: capa oficial de verdade, melhor que o quadro de
+    // um trailer.
+    if missing.iter().any(|kind| kind == "grid" || kind == "hero") {
+        match fill_from_web(app, game, &missing).await {
+            Ok(applied) if !applied.is_empty() => {
+                let artwork = config::load(app)?
+                    .metadata
+                    .custom_artwork
+                    .get(&game.id)
+                    .cloned()
+                    .unwrap_or_default();
+                if artwork.grid.is_some() || artwork.hero.is_some() {
+                    log::info!("Arte de sites especializados aplicada a {}", game.name);
+                    return Ok(AutoArtworkReport {
+                        game_id: game.id.clone(),
+                        source: "Imagens".to_string(),
+                        match_name: game.name.clone(),
+                        steam_app_id: game.steam_app_id,
+                        sgdb_game_id: artwork.sgdb_game_id,
+                        applied,
+                        artwork,
+                    });
+                }
+            }
+            Ok(_) => {}
+            Err(error) => errors.push(format!("Imagens: {error}")),
+        }
+    }
+
     // Última alternativa: arte pública de um trailer no YouTube, útil para
     // jogos que saíram da loja da Steam.
     if let Some(video_id) = candidates
@@ -2027,6 +2389,34 @@ fn valid_image_magic(bytes: &[u8], extension: &str) -> bool {
     }
 }
 
+
+/// URLs que o próprio app encontrou no Bing. Ficam registradas para que o
+// download só aceite imagens que realmente passaram pela busca.
+fn web_image_registry() -> &'static std::sync::Mutex<std::collections::BTreeSet<String>> {
+    static REGISTRY: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<String>>> =
+        std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeSet::new()))
+}
+
+fn remember_web_images(urls: impl Iterator<Item = String>) {
+    if let Ok(mut registry) = web_image_registry().lock() {
+        for url in urls {
+            // Evita crescer sem limite durante uma sessão longa.
+            if registry.len() > 4000 {
+                registry.clear();
+            }
+            registry.insert(url);
+        }
+    }
+}
+
+fn is_registered_web_image(url: &str) -> bool {
+    web_image_registry()
+        .lock()
+        .map(|registry| registry.contains(url))
+        .unwrap_or(false)
+}
+
 fn is_trusted_image_url(url: &str) -> bool {
     let Ok(parsed) = Url::parse(url) else {
         return false;
@@ -2041,7 +2431,8 @@ fn is_trusted_image_url(url: &str) -> bool {
             || host == "ytimg.com"
             || host.ends_with(".ytimg.com")
     });
-    parsed.scheme() == "https" && trusted_host
+    // Sites de capas: só passa o que a nossa busca de imagens devolveu.
+    parsed.scheme() == "https" && (trusted_host || is_registered_web_image(url))
 }
 
 async fn download_image(url: &str) -> Result<(Vec<u8>, &'static str), String> {
@@ -2128,7 +2519,10 @@ pub async fn apply_external_source(
     if game_id.trim().is_empty() || selections.is_empty() {
         return Err("Escolha pelo menos uma arte para aplicar.".to_string());
     }
-    if !matches!(source, "Steam" | "GOG" | "Wikipedia" | "YouTube") {
+    if !matches!(
+        source,
+        "Steam" | "GOG" | "Wikipedia" | "YouTube" | "Imagens"
+    ) {
         return Err("Fonte de artes inválida.".to_string());
     }
     let mut config = config::load(app)?;
@@ -2308,6 +2702,50 @@ pub fn clear_cache(app: &AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extrai_urls_do_bing() {
+        let html = r#"{"murl&quot;:&quot;https://cdn.site.com/fall-guys.jpg&quot;}
+            {"murl&quot;:&quot;https://img.bing.com/th?id=xyz&quot;}
+            {"murl&quot;:&quot;https://static.site.com/forza.webp&quot;}"#;
+        let urls = bing_image_urls(html);
+        assert_eq!(
+            urls,
+            vec![
+                "https://cdn.site.com/fall-guys.jpg".to_string(),
+                "https://static.site.com/forza.webp".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn nao_aceita_imagem_horizontal_como_capa() {
+        // 1920x1080 é banner: não pode virar capa vertical.
+        assert!(!web_image_allowed("grid", 1920, 1080));
+        assert!(web_image_allowed("hero", 1920, 1080));
+        // 600x900 é o formato clássico de capa.
+        assert!(web_image_allowed("grid", 600, 900));
+        // Pequena demais para a grade.
+        assert!(!web_image_allowed("grid", 300, 450));
+    }
+
+    #[test]
+    fn le_dimensoes_de_png_e_jpeg() {
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
+        png.extend_from_slice(&1200u32.to_be_bytes());
+        png.extend_from_slice(&1800u32.to_be_bytes());
+        png.extend_from_slice(&[0; 4]); // CRC do cabeçalho
+        assert_eq!(image_size_from_bytes(&png), Some((1200, 1800)));
+
+        // Segmento APP0 com 12 bytes (tamanho inclui os 2 bytes do campo).
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x0C];
+        jpeg.extend_from_slice(&[0; 10]);
+        jpeg.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x11, 0x08]);
+        jpeg.extend_from_slice(&900u16.to_be_bytes()); // altura
+        jpeg.extend_from_slice(&600u16.to_be_bytes()); // largura
+        assert_eq!(image_size_from_bytes(&jpeg), Some((600, 900)));
+    }
 
     fn asset(id: u64, width: u32, height: u32, style: &str, upvotes: i64) -> ArtworkAsset {
         ArtworkAsset {

@@ -24,6 +24,8 @@ pub struct AppConfig {
 #[serde(rename_all = "camelCase", default)]
 pub struct MetadataConfig {
     pub auto_apply_best: bool,
+    /// Jogos que o usuário escolheu esconder da biblioteca.
+    pub hidden_games: Vec<String>,
     pub grid: ArtworkFilters,
     pub hero: ArtworkFilters,
     pub logo: ArtworkFilters,
@@ -107,6 +109,7 @@ impl Default for MetadataConfig {
     fn default() -> Self {
         Self {
             auto_apply_best: false,
+            hidden_games: Vec::new(),
             grid: ArtworkFilters::grid(),
             hero: ArtworkFilters::hero(),
             logo: ArtworkFilters::logo(),

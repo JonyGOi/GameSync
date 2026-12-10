@@ -79,6 +79,7 @@ export interface GameArtwork {
 }
 
 export interface MetadataConfig {
+  hiddenGames: string[];
   autoApplyBest: boolean;
   grid: ArtworkFilters;
   hero: ArtworkFilters;
@@ -302,6 +303,7 @@ export function defaultConfig(): AppConfig {
     manualFolders: [],
     metadata: {
       autoApplyBest: false,
+      hiddenGames: [],
       grid: { ...emptyArtworkFilters(), dimensions: ["600x900"], styles: ["alternate", "no_logo", "material", "blur"] },
       hero: { ...emptyArtworkFilters(), dimensions: ["1920x620"], styles: ["alternate", "blur", "material"] },
       logo: { ...emptyArtworkFilters(), dimensions: ["1600x620"] },

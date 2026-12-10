@@ -10,6 +10,7 @@ import {
   setSaveLocationEnabled
 } from "../lib/api";
 import { formatAbsoluteDate, formatBytes, formatRelativeDate, pluralize } from "../lib/format";
+import { lockPageScroll } from "../lib/scrollLock";
 
 type SaveTab = "locations" | "versions" | "cloud";
 
@@ -46,11 +47,10 @@ export function SaveManager({ game, config, onClose, onConfig, onNotify, onOpenS
       if (event.key === "Escape") onClose();
     };
     document.addEventListener("keydown", onKeyDown);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const unlock = lockPageScroll();
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
+      unlock();
     };
   }, [onClose]);
 

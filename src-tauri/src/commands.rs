@@ -11,7 +11,41 @@ pub fn scan_games(app: AppHandle) -> Result<ScanReport, String> {
     let config = config::load(&app)?;
     let mut report = games::scan_all(&config.manual_folders);
     crate::metadata::apply_config(&mut report.games, &config);
+    // Jogos ocultos continuam na varredura (saves e atalhos funcionam), só
+    // não aparecem na biblioteca.
+    if !config.metadata.hidden_games.is_empty() {
+        report.games.retain(|game| {
+            !config
+                .metadata
+                .hidden_games
+                .iter()
+                .any(|hidden| hidden == &game.id)
+        });
+    }
     Ok(report)
+}
+
+#[tauri::command]
+pub fn set_game_hidden(app: AppHandle, game_id: String, hidden: bool) -> Result<AppConfig, String> {
+    let mut config = config::load(&app)?;
+    let id = game_id.trim().to_string();
+    if id.is_empty() {
+        return Err("Jogo inválido.".to_string());
+    }
+    config.metadata.hidden_games.retain(|existing| existing != &id);
+    if hidden {
+        config.metadata.hidden_games.push(id);
+    }
+    config::save(&app, &config)?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn clear_hidden_games(app: AppHandle) -> Result<AppConfig, String> {
+    let mut config = config::load(&app)?;
+    config.metadata.hidden_games.clear();
+    config::save(&app, &config)?;
+    Ok(config)
 }
 
 #[tauri::command]

@@ -39,6 +39,7 @@ import {
   autoApplyArtwork,
   addManualFolders,
   clearGameArtwork,
+  clearHiddenGames,
   getConfig,
   isTauri,
   listSteamShortcuts,
@@ -49,6 +50,7 @@ import {
   removeOwnedSteamShortcuts,
   savesOverview,
   scanGames,
+  setGameHidden,
   steamGridDbStatus,
   steamShortcutStatus
 } from "./lib/api";
@@ -323,6 +325,36 @@ export default function App() {
       pushToast("success", "Atalho removido", `${game.name} saiu da biblioteca da Steam.`);
     } catch (reason) {
       pushToast("error", "Não foi possível remover o atalho", errorMessage(reason));
+    } finally {
+      setIntegrationBusy(false);
+    }
+  }
+
+  async function hideGame(game: Game) {
+    if (!window.confirm(`Ocultar ${game.name} da biblioteca?\n\nO jogo continua no PC; você pode mostrar de novo em Configurações.`)) return;
+    setIntegrationBusy(true);
+    try {
+      const nextConfig = await setGameHidden(game.id, true);
+      setConfig(nextConfig);
+      setSelectedGame(null);
+      setReport(await scanGames());
+      pushToast("success", "Jogo oculto", `${game.name} saiu da biblioteca. Você pode mostrar de novo em Configurações.`);
+    } catch (reason) {
+      pushToast("error", "Não foi possível ocultar", errorMessage(reason));
+    } finally {
+      setIntegrationBusy(false);
+    }
+  }
+
+  async function unhideAll() {
+    setIntegrationBusy(true);
+    try {
+      const nextConfig = await clearHiddenGames();
+      setConfig(nextConfig);
+      setReport(await scanGames());
+      pushToast("success", "Biblioteca restaurada", "Todos os jogos ocultos voltaram a aparecer.");
+    } catch (reason) {
+      pushToast("error", "Não foi possível restaurar", errorMessage(reason));
     } finally {
       setIntegrationBusy(false);
     }
@@ -859,6 +891,7 @@ export default function App() {
             onConfig={(next) => setConfig(next)}
             onLibraryRefresh={refreshLibrary}
             onShowOnboarding={() => setOnboardingOpen(true)}
+            onUnhideAll={() => void unhideAll()}
             focusCloud={settingsFocus}
             onNotify={pushToast}
           />
@@ -874,6 +907,7 @@ export default function App() {
         onAddToSteam={(game) => void addToSteam(game)}
         onRemoveFromSteam={(game) => void removeFromSteam(game)}
         onClearArtwork={(game) => void clearArtwork(game)}
+        onHideGame={(game) => void hideGame(game)}
         onManageSaves={(game) => setSavesGame(game)}
       />
 

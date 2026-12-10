@@ -12,6 +12,7 @@ import {
   Layers3,
   MonitorUp,
   RotateCcw,
+  EyeOff,
   Sparkles,
   Trash2,
   X
@@ -20,6 +21,7 @@ import type { Game } from "../types";
 import { launcherInfo } from "../types";
 import { artworkUrl } from "../lib/api";
 import { CoverArt } from "./CoverArt";
+import { lockPageScroll } from "../lib/scrollLock";
 
 interface GameDetailsProps {
   game: Game | null;
@@ -30,6 +32,7 @@ interface GameDetailsProps {
   onAddToSteam: (game: Game) => void;
   onRemoveFromSteam: (game: Game) => void;
   onClearArtwork: (game: Game) => void;
+  onHideGame: (game: Game) => void;
   onManageSaves: (game: Game) => void;
 }
 
@@ -42,6 +45,7 @@ export function GameDetails({
   onAddToSteam,
   onRemoveFromSteam,
   onClearArtwork,
+  onHideGame,
   onManageSaves
 }: GameDetailsProps) {
   const [copied, setCopied] = useState(false);
@@ -52,11 +56,10 @@ export function GameDetails({
       if (event.key === "Escape") onClose();
     };
     document.addEventListener("keydown", onKeyDown);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const unlock = lockPageScroll();
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
+      unlock();
     };
   }, [game, onClose]);
 
@@ -218,6 +221,10 @@ export function GameDetails({
                 Restaurar arte
               </button>
             )}
+            <button type="button" className="button button--ghost" onClick={() => onHideGame(game)}>
+              <EyeOff size={15} />
+              Ocultar da biblioteca
+            </button>
           </div>
 
           <p className="detail-footnote">

@@ -107,6 +107,20 @@ export async function scanGames(): Promise<ScanReport> {
   return invoke<ScanReport>("scan_games");
 }
 
+export async function setGameHidden(gameId: string, hidden: boolean): Promise<AppConfig> {
+  if (!isTauri) {
+    throw new Error("Disponível apenas no aplicativo.");
+  }
+  return invoke<AppConfig>("set_game_hidden", { gameId, hidden });
+}
+
+export async function clearHiddenGames(): Promise<AppConfig> {
+  if (!isTauri) {
+    throw new Error("Disponível apenas no aplicativo.");
+  }
+  return invoke<AppConfig>("clear_hidden_games");
+}
+
 export async function scanGameFolder(path: string): Promise<FolderScanReport> {
   if (!isTauri) {
     await delay(520);

@@ -22,6 +22,7 @@ import {
   pickArchiveDestination
 } from "../lib/api";
 import { formatAbsoluteDate, formatBytes, pluralize } from "../lib/format";
+import { lockPageScroll } from "../lib/scrollLock";
 
 type Notify = (kind: "success" | "error" | "info", title: string, description?: string) => void;
 
@@ -41,11 +42,10 @@ export function ArchiveExportDialog({ games, onClose, onNotify }: ExportProps) {
       if (event.key === "Escape" && !busy) onClose();
     };
     document.addEventListener("keydown", onKeyDown);
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const unlock = lockPageScroll();
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previous;
+      unlock();
     };
   }, [busy, onClose]);
 
@@ -168,11 +168,10 @@ export function ArchiveImportDialog({ path, onClose, onNotify, onImported }: Imp
       if (event.key === "Escape" && !busy) onClose();
     };
     document.addEventListener("keydown", onKeyDown);
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const unlock = lockPageScroll();
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previous;
+      unlock();
     };
   }, [busy, onClose]);
 
