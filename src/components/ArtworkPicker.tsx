@@ -175,7 +175,7 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
       .map((kind) => ({
         assetType: kind,
         imageId: selection[kind]!.id,
-        url: selection[kind]!.url
+        url: selection[kind]!.sourceUrl ?? selection[kind]!.url
       }));
     setApplying(true);
     setError(null);

@@ -155,6 +155,8 @@ export interface ArtworkAsset {
   id: number;
   url: string;
   thumb: string;
+  /** Endereço original na web quando a imagem já foi baixada para o cache. */
+  sourceUrl?: string;
   width: number;
   height: number;
   style: string;

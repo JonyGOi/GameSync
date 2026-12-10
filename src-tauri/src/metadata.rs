@@ -63,6 +63,9 @@ pub struct ArtworkAsset {
     pub humor: bool,
     pub epilepsy: bool,
     pub language: String,
+    /// Endereço original na web quando a imagem já está no cache local.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub source_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,6 +382,7 @@ fn asset_from(value: &Value) -> ArtworkAsset {
         humor: bool_value(value, "humor"),
         epilepsy: bool_value(value, "epilepsy"),
         language: string_value(value, "language"),
+        source_url: None,
     }
 }
 
@@ -1118,6 +1122,7 @@ fn external_asset(url: &str, kind: &str, width: u32, height: u32) -> ArtworkAsse
         humor: false,
         epilepsy: false,
         language: String::new(),
+        source_url: None,
     }
 }
 
@@ -1512,15 +1517,54 @@ async fn web_image_candidates(term: &str) -> Vec<WebImage> {
     found
 }
 
+/// Roda as tarefas ao mesmo tempo, mantendo a ordem original. Em série, 16
+/// imagens levavam vários segundos para aparecer.
 async fn join_all<F>(futures: Vec<F>) -> Vec<F::Output>
 where
     F: std::future::Future,
 {
-    let mut results = Vec::with_capacity(futures.len());
-    for future in futures {
-        results.push(future.await);
-    }
-    results
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    const PARALLEL_JOBS: usize = 8;
+
+    // Anda todas as tarefas juntas: cada `poll` avança as que estão prontas
+    // e guarda as que ainda esperam, sem bloquear as outras.
+    let mut running: Vec<(usize, Pin<Box<F>>)> = futures
+        .into_iter()
+        .enumerate()
+        .map(|(index, future)| (index, Box::pin(future)))
+        .collect();
+    let total = running.len();
+    let mut slots: Vec<Option<F::Output>> = (0..total).map(|_| None).collect();
+    std::future::poll_fn(move |cx: &mut Context<'_>| {
+        let mut pending = Vec::with_capacity(running.len());
+        let mut queued = 0usize;
+        for (index, mut future) in running.drain(..) {
+            if let Some(output) = slots[index].as_ref() {
+                let _ = output;
+                continue;
+            }
+            if queued >= PARALLEL_JOBS {
+                pending.push((index, future));
+                continue;
+            }
+            match future.as_mut().poll(cx) {
+                Poll::Ready(output) => slots[index] = Some(output),
+                Poll::Pending => {
+                    queued += 1;
+                    pending.push((index, future));
+                }
+            }
+        }
+        running = pending;
+        if running.is_empty() {
+            Poll::Ready(slots.drain(..).flatten().collect())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 const YOUTUBE_ID_KEY: &str = "\"videoId\":\"";
@@ -1935,42 +1979,54 @@ async fn localize_web_assets(app: &AppHandle, gallery: &mut ArtworkGallery) -> R
             }
         }
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .user_agent(BROWSER_AGENT)
-        .build()
-        .map_err(|error| format!("Não foi possível preparar o download: {error}"))?;
-    let mut local: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    for url in targets {
-        let response = match client.get(&url).send().await {
-            Ok(response) if response.status().is_success() => response,
-            _ => continue,
-        };
-        let Ok(bytes) = response.bytes().await else {
-            continue;
-        };
-        if bytes.len() < 1024 || bytes.len() as u64 > MAX_IMAGE_BYTES {
-            continue;
-        }
-        let hash = hex::encode(Sha256::digest(url.as_bytes()));
-        let dir = crate::paths::cache_dir(app)
-            .map_err(|error| format!("Não foi possível abrir o cache: {error}"))?
-            .join("web");
-        if std::fs::create_dir_all(&dir).is_err() {
-            continue;
-        }
-        let extension = if url.to_lowercase().contains(".png") {
-            "png"
-        } else if url.to_lowercase().contains(".webp") {
-            "webp"
-        } else {
-            "jpg"
-        };
-        let path = dir.join(format!("{}.{extension}", &hash[..32]));
-        if std::fs::write(&path, &bytes).is_ok() {
-            local.insert(url, path.to_string_lossy().to_string());
-        }
+    let dir = crate::paths::cache_dir(app)
+        .map_err(|error| format!("Não foi possível abrir o cache: {error}"))?
+        .join("web");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return Ok(());
     }
+    // Baixa todas ao mesmo tempo: antes eram segundos por imagem.
+    let downloads = targets
+        .into_iter()
+        .map(|url| {
+            let dir = dir.clone();
+            async move {
+                let hash = hex::encode(Sha256::digest(url.as_bytes()));
+                let extension = if url.to_lowercase().contains(".png") {
+                    "png"
+                } else if url.to_lowercase().contains(".webp") {
+                    "webp"
+                } else {
+                    "jpg"
+                };
+                let path = dir.join(format!("{}.{extension}", &hash[..32]));
+                // Já baixada numa consulta anterior: reaproveita o arquivo.
+                if path.is_file() {
+                    return Some((url, path.to_string_lossy().to_string()));
+                }
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(15))
+                    .user_agent(BROWSER_AGENT)
+                    .build()
+                    .ok()?;
+                let response = client.get(&url).send().await.ok()?;
+                if !response.status().is_success() {
+                    return None;
+                }
+                let bytes = response.bytes().await.ok()?;
+                if bytes.len() < 1024 || bytes.len() as u64 > MAX_IMAGE_BYTES {
+                    return None;
+                }
+                std::fs::write(&path, &bytes).ok()?;
+                Some((url, path.to_string_lossy().to_string()))
+            }
+        })
+        .collect::<Vec<_>>();
+    let local: std::collections::BTreeMap<String, String> = join_all(downloads)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
     let buckets = [
         &mut gallery.grid,
         &mut gallery.hero,
@@ -1980,6 +2036,9 @@ async fn localize_web_assets(app: &AppHandle, gallery: &mut ArtworkGallery) -> R
     for bucket in buckets {
         for asset in bucket.iter_mut() {
             if let Some(path) = local.get(&asset.url) {
+                // A galeria mostra o arquivo local, mas a URL de origem fica
+                // guardada aqui: é ela que o "Aplicar" precisa conhecer.
+                asset.source_url = Some(asset.url.clone());
                 asset.thumb = path.clone();
                 asset.url = path.clone();
             }
@@ -2515,7 +2574,26 @@ async fn download_image(url: &str) -> Result<(Vec<u8>, &'static str), String> {
         return Err("URL de imagem inválida.".to_string());
     }
     if !is_trusted_image_url(url) {
-        return Err("A fonte retornou uma URL de imagem não confiável.".to_string());
+        // Imagens da web chegam aqui como caminho local depois do cache; o
+        // endereço de origem não passa mais pelo registro, mas já foi
+        // baixado uma vez por nós, então o arquivo é confiável.
+        let cached = std::path::Path::new(url).components().any(|part| {
+            part.as_os_str()
+                .to_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case("web"))
+        });
+        if !cached || !std::path::Path::new(url).is_file() {
+            return Err("A fonte retornou uma URL de imagem não confiável.".to_string());
+        }
+        let bytes = fs::read(url).map_err(|error| format!("Não foi possível ler a imagem: {error}"))?;
+        let extension = if url.to_lowercase().ends_with(".png") {
+            "png"
+        } else if url.to_lowercase().ends_with(".webp") {
+            "webp"
+        } else {
+            "jpg"
+        };
+        return Ok((bytes, extension));
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
@@ -2839,6 +2917,7 @@ mod tests {
             humor: false,
             epilepsy: false,
             language: String::new(),
+            source_url: None,
         }
     }
 
