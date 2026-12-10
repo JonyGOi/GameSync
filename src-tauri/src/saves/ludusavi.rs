@@ -8,26 +8,37 @@ use crate::games::Game;
 pub const MANIFEST_URL: &str =
     "https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/master/data/manifest.yaml";
 
-#[derive(Debug, Deserialize)]
-struct ManifestRoot {
-    #[serde(default)]
-    games: HashMap<String, ManifestGame>,
-}
-
+/// Entrada de cada jogo no manifesto oficial. Os caminhos de save ficam em um
+/// mapa "caminho => informações", inclusive os do registro do Windows.
 #[derive(Debug, Deserialize)]
 struct ManifestGame {
     #[serde(default)]
-    files: Vec<ManifestFile>,
+    alias: Option<String>,
+    #[serde(default)]
+    files: HashMap<String, serde_yaml::Value>,
+    #[serde(default)]
+    registry: HashMap<String, serde_yaml::Value>,
 }
 
 #[derive(Debug, Deserialize)]
-struct ManifestFile {
-    path: String,
+struct FileInfo {
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    when: Option<serde_yaml::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WhenRules {
+    #[serde(default)]
+    os: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Manifest {
     games: HashMap<String, Vec<String>>,
+    searched: HashMap<String, Vec<String>>,
+    aliases: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -38,18 +49,106 @@ pub struct PathContext {
     pub proton_prefix: Option<PathBuf>,
 }
 
+fn current_os() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "mac"
+    } else {
+        "linux"
+    }
+}
+
+fn rules_match(value: &serde_yaml::Value) -> bool {
+    let rules: Vec<WhenRules> = match value.clone() {
+        serde_yaml::Value::Sequence(items) => items
+            .into_iter()
+            .filter_map(|item| serde_yaml::from_value::<WhenRules>(item).ok())
+            .collect(),
+        other => serde_yaml::from_value::<WhenRules>(other)
+            .map(|rule| vec![rule])
+            .unwrap_or_default(),
+    };
+    if rules.is_empty() {
+        return true;
+    }
+    let os = current_os();
+    rules.iter().any(|rule| {
+        rule.os
+            .as_deref()
+            .map(|value| value.eq_ignore_ascii_case(os))
+            .unwrap_or(true)
+    })
+}
+
+fn is_save_path(tags: &[String], path: &str) -> bool {
+    let lower = path.to_lowercase();
+    if lower.contains("/playtime") || lower.ends_with("/steam_autocloud.vdf") {
+        return false;
+    }
+    tags.is_empty() || tags.iter().any(|tag| tag == "save")
+}
+
 impl Manifest {
     pub fn parse(contents: &str) -> Result<Self, String> {
-        let root: ManifestRoot = serde_yaml::from_str(contents)
+        let root: HashMap<String, ManifestGame> = serde_yaml::from_str(contents)
             .map_err(|error| format!("O manifesto Ludusavi está inválido: {error}"))?;
-        let mut games = HashMap::with_capacity(root.games.len());
-        for (name, game) in root.games {
-            let paths: Vec<String> = game
-                .files
-                .into_iter()
-                .map(|file| file.path.trim().to_string())
-                .filter(|path| !path.is_empty())
-                .collect();
+        let mut games: HashMap<String, Vec<String>> = HashMap::with_capacity(root.len());
+        let mut searched: HashMap<String, Vec<String>> = HashMap::with_capacity(root.len());
+        let mut aliases = HashMap::new();
+        for (name, game) in root {
+            if let Some(alias) = game.alias {
+                let alias_key = normalize_name(&alias);
+                if !alias_key.is_empty() {
+                    aliases.insert(alias_key, name.clone());
+                }
+            }
+            let mut paths: Vec<String> = Vec::new();
+            for (path, value) in &game.files {
+                let info = FileInfo::deserialize(value).unwrap_or(FileInfo {
+                    tags: Vec::new(),
+                    when: None,
+                });
+                if !is_save_path(&info.tags, path) {
+                    continue;
+                }
+                if let Some(when) = info.when.as_ref() {
+                    if !rules_match(when) {
+                        continue;
+                    }
+                }
+                let trimmed = path.trim().to_string();
+                if !trimmed.is_empty() {
+                    paths.push(trimmed);
+                }
+            }
+            for (key, value) in &game.registry {
+                let key = key.trim();
+                if key.is_empty() || !key.starts_with("HKEY_") {
+                    continue;
+                }
+                let info = FileInfo::deserialize(value).unwrap_or(FileInfo {
+                    tags: Vec::new(),
+                    when: None,
+                });
+                if !is_save_path(&info.tags, key) {
+                    continue;
+                }
+                if let Some(when) = info.when.as_ref() {
+                    if !rules_match(when) {
+                        continue;
+                    }
+                }
+                paths.push(format!(
+                    "<{}Registry>/{}",
+                    current_os(),
+                    key.replace('\\', "/")
+                ));
+            }
+            let normalized = normalize_name(&name);
+            if !normalized.is_empty() {
+                searched.insert(normalized, paths.clone());
+            }
             if !paths.is_empty() {
                 games.insert(name, paths);
             }
@@ -57,25 +156,57 @@ impl Manifest {
         if games.is_empty() {
             return Err("O manifesto Ludusavi não contém jogos.".to_string());
         }
-        Ok(Self { games })
+        Ok(Self {
+            games,
+            searched,
+            aliases,
+        })
     }
 
     pub fn game_count(&self) -> usize {
         self.games.len()
     }
 
-    pub fn find(&self, name: &str) -> Option<(&str, &[String])> {
+    pub fn find<'a>(&'a self, name: &'a str) -> Option<(&'a str, &'a [String])> {
         let wanted = normalize_name(name);
         if wanted.is_empty() {
             return None;
         }
+        if let Some(paths) = self.searched.get(&wanted) {
+            if !paths.is_empty() {
+                let label = self.name_for(&wanted).unwrap_or(name);
+                return Some((label, paths.as_slice()));
+            }
+        }
+
+        // Alias bidirecional: o título que só traz a outra grafia do nome
+        // aponta para o registro que guarda os saves de fato.
+        let mut targets: Vec<(&str, String)> = Vec::new();
+        if let Some(alias) = self.aliases.get(&wanted) {
+            targets.push((alias.as_str(), normalize_name(alias)));
+        }
+        for (key, name) in &self.aliases {
+            if normalize_name(name) == wanted {
+                targets.push((name.as_str(), key.clone()));
+            }
+        }
+        for (alias, key) in targets {
+            if let Some(paths) = self.searched.get(&key) {
+                if !paths.is_empty() {
+                    return Some((alias, paths.as_slice()));
+                }
+            }
+        }
+        // Parciais e sufixos: "Elden Ring" -> "ELDEN RING Deluxe Edition",
+        // "Fall Guys" -> "Fall Guys: Ultimate Knockout". Jogos sem save no
+        // manifesto (quando o nome aparece e em outros títulos) não entram.
         let mut best: Option<(&str, &[String], usize)> = None;
         for (candidate, paths) in &self.games {
             let normalized = normalize_name(candidate);
-            if normalized == wanted {
-                return Some((candidate.as_str(), paths.as_slice()));
-            }
-            if normalized.starts_with(&wanted) || wanted.starts_with(&normalized) {
+            if normalized.starts_with(&wanted) {
+                if paths.is_empty() {
+                    continue;
+                }
                 let distance = normalized.len().abs_diff(wanted.len());
                 if best
                     .as_ref()
@@ -87,6 +218,13 @@ impl Manifest {
             }
         }
         best.map(|(candidate, paths, _)| (candidate, paths))
+    }
+
+    fn name_for<'a>(&'a self, normalized: &str) -> Option<&'a str> {
+        self.games
+            .keys()
+            .find(|candidate| normalize_name(candidate) == normalized)
+            .map(|candidate| candidate.as_str())
     }
 }
 
@@ -102,6 +240,61 @@ pub fn normalize_name(value: &str) -> String {
 
 pub fn default_manifest_path(cache_dir: &Path) -> PathBuf {
     cache_dir.join("ludusavi").join("manifest.yaml")
+}
+
+fn compact(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|character| character.is_alphanumeric())
+        .collect()
+}
+
+/// Locais de save conhecidos que o manifesto oficial não cobre (ou cobre de
+/// forma incompleta), como os saves locais de jogos da Epic/anti-cheat e a
+/// pasta de títulos de emuladores de Xbox (Anthem/xenia-go).
+pub fn builtin_locations(game: &Game) -> Vec<String> {
+    let mut locations = Vec::new();
+    match compact(&game.name).as_str() {
+        "fortnite" => locations.extend([
+            "<winLocalAppData>/FortniteGame/Saved/SaveGames".to_string(),
+            "<winLocalAppData>/FortniteGame/Saved/Config/WindowsClient".to_string(),
+            "<winLocalAppData>/FortniteGame/Saved/Cloud".to_string(),
+        ]),
+        "fallguys" => {
+            locations.push("<localAppDataLow>/Mediatonic/FallGuys_client".to_string());
+        }
+        "forzahorizon" | "forzahorizon2" => {
+            if let Some(path) = xbox_emulator_titles(game, "1A96545B") {
+                locations.push(path);
+            }
+        }
+        "forzahorizon5" => {
+            locations.push("<winLocalAppData>/ForzaHorizon5/CmsCache".to_string());
+        }
+        _ => {}
+    }
+    locations
+}
+
+/// Procura a pasta de saves de títulos Xbox dentro da instalação do jogo
+/// (ex.: Anthem/xenia-go guarda os saves em data/titles/<id>/saves).
+fn xbox_emulator_titles(game: &Game, title_id: &str) -> Option<String> {
+    let base = PathBuf::from(&game.install_path);
+    let candidates = [
+        base.join("data")
+            .join("titles")
+            .join(title_id)
+            .join("saves"),
+        base.join("data")
+            .join("titles")
+            .join(title_id)
+            .join("content"),
+    ];
+    candidates
+        .into_iter()
+        .find(|path| path.is_dir())
+        .map(|path| path.display().to_string())
 }
 
 pub fn load_manifest(path: &Path) -> Result<Manifest, String> {
@@ -171,6 +364,16 @@ pub fn resolve_paths(game: &Game, patterns: &[String], context: &PathContext) ->
     let mut resolved = Vec::new();
     for pattern in patterns {
         let expanded = expand_placeholders(pattern, game, context);
+        // Chaves de registro são ignoradas (o backup cobre apenas pastas e
+        // arquivos do sistema).
+        if expanded.starts_with("HKEY_") {
+            continue;
+        }
+        // Placeholder que não conhecemos (ex.: <osUserName2>, <winDocuments2>):
+        // melhor ignorar do que tentar abrir um caminho inválido.
+        if expanded.contains('<') && expanded.contains('>') {
+            continue;
+        }
         let candidate = PathBuf::from(&expanded);
         let mapped = if cfg!(windows) {
             candidate
@@ -217,6 +420,14 @@ pub fn expand_placeholders(pattern: &str, game: &Game, context: &PathContext) ->
             format!("C:\\Users\\{username}\\AppData\\Local"),
         ),
         (
+            "<localAppDataLow>",
+            format!("C:\\Users\\{username}\\AppData\\LocalLow"),
+        ),
+        (
+            "<winAppDataLow>",
+            format!("C:\\Users\\{username}\\AppData\\LocalLow"),
+        ),
+        (
             "<winDocuments>",
             format!("C:\\Users\\{username}\\Documents"),
         ),
@@ -225,6 +436,8 @@ pub fn expand_placeholders(pattern: &str, game: &Game, context: &PathContext) ->
             format!("C:\\Users\\{username}\\Saved Games"),
         ),
         ("<winProgramData>", "C:\\ProgramData".to_string()),
+        ("<winPublic>", "C:\\Users\\Public".to_string()),
+        ("<winDir>", "C:\\Windows".to_string()),
         (
             "<xdgData>",
             context.home.join(".local/share").display().to_string(),
@@ -237,10 +450,25 @@ pub fn expand_placeholders(pattern: &str, game: &Game, context: &PathContext) ->
             "<xdgCache>",
             context.home.join(".cache").display().to_string(),
         ),
+        (
+            "<xdgHome>",
+            context.home.join(".share").display().to_string(),
+        ),
     ];
     for (token, replacement) in replacements {
         value = value.replace(token, &replacement);
     }
+    for token in [
+        "<winRegistry>",
+        "<windowsRegistry>",
+        "<linuxRegistry>",
+        "<macRegistry>",
+    ] {
+        value = value.replace(token, "");
+    }
+    // "<root>" é a raiz da Steam/proton; nos saves nativos é a própria raiz
+    // do prefixo, então o caminho sem esse token já é o que interessa.
+    value = value.replace("<root>/", "").replace("<root>", "");
     value = value.replace(
         "%APPDATA%",
         &format!("C:\\Users\\{username}\\AppData\\Roaming"),
@@ -250,7 +478,6 @@ pub fn expand_placeholders(pattern: &str, game: &Game, context: &PathContext) ->
         &format!("C:\\Users\\{username}\\AppData\\Local"),
     );
     value = value.replace("%USERPROFILE%", &format!("C:\\Users\\{username}"));
-    value = value.replace("%DOCUMENTS%", &format!("C:\\Users\\{username}\\Documents"));
     if let Some(rest) = value.strip_prefix("~/") {
         value = context.home.join(rest).display().to_string();
     } else if value == "~" {
@@ -305,14 +532,17 @@ mod tests {
     fn parses_ludusavi_files_and_finds_game() {
         let manifest = Manifest::parse(
             r#"
-games:
-  Elden Ring:
-    files:
-      - path: <winAppData>/EldenRing
-      - path: <home>/.config/EldenRing
-  Portal 2:
-    files:
-      - path: <base>/save
+"Elden Ring":
+  files:
+    "<winAppData>/EldenRing": {}
+    "<home>/.config/EldenRing": {}
+    "<winAppData>/EldenRing/GraphicsConfig.xml":
+      tags:
+        - config
+    "<home>/.config/EldenRing/playtime": {}
+"Portal 2":
+  files:
+    "<base>/save": {}
 "#,
         )
         .unwrap();
@@ -320,6 +550,114 @@ games:
         let (name, paths) = manifest.find("Elden Ring").unwrap();
         assert_eq!(name, "Elden Ring");
         assert_eq!(paths.len(), 2);
+        assert!(paths.iter().all(|path| !path.contains("playtime")));
+        let (_, paths) = manifest.find("Portal").unwrap();
+        assert_eq!(paths.len(), 1);
+    }
+
+    #[test]
+    fn filters_other_platforms_and_reads_registry() {
+        let manifest = Manifest::parse(
+            r#"
+"Example Game":
+  files:
+    "/steam/userdata/1/save":
+      when:
+        - os: linux
+    "<winAppData>/ExampleGame":
+      when:
+        - os: windows
+"Xbox Game":
+  registry:
+    HKEY_CURRENT_USER/SOFTWARE/Example/Save:
+      tags:
+        - save
+"#,
+        )
+        .unwrap();
+        let (_, paths) = manifest.find("Example Game").unwrap();
+        let expected = if cfg!(windows) {
+            "<winAppData>/ExampleGame"
+        } else {
+            "/steam/userdata/1/save"
+        };
+        assert_eq!(paths, &[expected.to_string()]);
+        let (_, registry) = manifest.find("Xbox Game").unwrap();
+        assert!(
+            registry[0].starts_with("<windowsRegistry>")
+                || registry[0].starts_with("<linuxRegistry>")
+                || registry[0].starts_with("<macRegistry>")
+        );
+        assert!(registry[0].ends_with("HKEY_CURRENT_USER/SOFTWARE/Example/Save"));
+    }
+
+    #[test]
+    fn resolves_aliases_and_missing_games() {
+        let manifest = Manifest::parse(
+            r#"
+Celeste:
+  files:
+    "<home>/.local/share/Celeste": {}
+Fortnite:
+  files:
+    "<home>/fortnite": {}
+"Fall Guys: Ultimate Knockout":
+  alias: Fall Guys
+"Fall Guys":
+  files:
+    "<home>/fallguys": {}
+"#,
+        )
+        .unwrap();
+        let (name, paths) = manifest.find("Fortnite").unwrap();
+        assert_eq!(name, "Fortnite");
+        assert_eq!(paths.len(), 1);
+
+        let (direct, direct_paths) = manifest.find("Fall Guys").unwrap();
+        assert_eq!(direct, "Fall Guys");
+        assert!(direct_paths.iter().all(|path| path.contains("fallguys")));
+        let (aliased, aliased_paths) = manifest.find("Fall Guys: Ultimate Knockout").unwrap();
+        assert!(aliased_paths.iter().all(|path| path.contains("fallguys")));
+        assert!(manifest.find("Forza Horizon 2").is_none());
+    }
+
+    #[test]
+    fn parses_the_official_manifest_shape() {
+        let raw = r#"
+Fortnite:
+  cloud:
+    epic: true
+  files:
+    "<winLocalAppData>/FortniteGame/Saved/Config/WindowsClient":
+      tags:
+        - config
+      when:
+        - os: windows
+    "<winLocalAppData>/FortniteGame/Saved/SaveGames":
+      tags:
+        - save
+      when:
+        - os: windows
+  id:
+    lutris: fortnite
+Fortress Forever:
+  files:
+    "<base>/FortressForever/cfg":
+      tags:
+        - config
+      when:
+        - os: windows
+  steam:
+    id: 253530
+"#;
+        let manifest = Manifest::parse(raw).unwrap();
+        let (name, paths) = manifest.find("Fortnite").unwrap();
+        assert_eq!(name, "Fortnite");
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].ends_with("/FortniteGame/Saved/SaveGames"));
+        if cfg!(windows) {
+            assert!(manifest.find("Fortress Forever").is_none());
+        }
     }
 
     #[test]

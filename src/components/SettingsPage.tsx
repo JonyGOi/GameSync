@@ -200,6 +200,15 @@ export function SettingsPage({
     }
   }
 
+  useEffect(() => {
+    if (!manifest?.available || manifestBusy) return;
+    const updated = manifest.updatedAt ? Date.parse(manifest.updatedAt) : 0;
+    const stale = !updated || Date.now() - updated > 1000 * 60 * 60 * 24 * 7;
+    if (!stale) return;
+    void downloadManifest();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [manifest?.available, manifest?.updatedAt]);
+
   async function downloadManifest() {
     setManifestBusy(true);
     try {
@@ -554,7 +563,7 @@ export function SettingsPage({
             </button>
           </div>
           <p className="settings-hint">
-            Fonte oficial: github.com/mtkennerly/ludusavi-manifest. O arquivo fica no cache local e funciona offline.
+            Fonte oficial: github.com/mtkennerly/ludusavi-manifest, mantido por mtkennerly. O GameSync baixa o manifesto sozinho na primeira vez e guarda o arquivo no cache local, então ele funciona offline. Ele já cobre os saves locais de jogos da Epic e de emuladores de Xbox.
           </p>
         </section>
 
@@ -772,12 +781,26 @@ export function SettingsPage({
             <span className="settings-icon"><ShieldCheck size={19} /></span>
             <div>
               <h2>Sobre esta build</h2>
-              <p>GameSync 1.2.0 · Tauri 2 + React · Windows e Linux</p>
+              <p>GameSync 1.3.2 · Tauri 2 + React · Windows e Linux</p>
             </div>
           </div>
           <p className="settings-hint">
             Biblioteca completa com capas da SteamGridDB, atalhos e Proton, snapshots e nuvem via rclone, backup ZIP e restauração seletiva.
           </p>
+          <div className="credits">
+            <p className="credits__line">
+              <strong>Criado e mantido por</strong> JonyGOi (Jony)
+            </p>
+            <p className="credits__line">
+              <strong>Nome nos créditos</strong> João Pedro Favoni Fernandes
+            </p>
+            <p className="credits__line">
+              <strong>Manifesto de saves</strong> Ludusavi Manifest, de mtkennerly (dados públicos de saves)
+            </p>
+            <p className="credits__line">
+              <strong>Nuvem e remotes</strong> rclone · <strong>Capas</strong> SteamGridDB, Steam, GOG, Wikipedia, YouTube
+            </p>
+          </div>
           <button type="button" className="button button--ghost button--small" onClick={onShowOnboarding}>
             <Wand2 size={15} /> Rever apresentação
           </button>

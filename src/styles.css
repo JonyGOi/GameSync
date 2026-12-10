@@ -1459,6 +1459,12 @@ select:focus-visible,
 
 .settings-card--about { background: linear-gradient(150deg, rgba(184, 243, 90, 0.035), rgba(255, 255, 255, 0.012)); }
 
+.credits { display: grid; gap: 6px; margin: 14px 0 4px; padding: 12px 14px; border: 1px solid rgba(184, 243, 90, 0.14); border-radius: 12px; background: rgba(8, 10, 14, 0.45); }
+
+.credits__line { margin: 0; color: var(--muted-2); font-size: 10.5px; line-height: 1.5; }
+
+.credits__line strong { color: var(--fg); font-weight: 600; }
+
 /* ---------- Toast ---------- */
 
 .toast {

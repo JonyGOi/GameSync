@@ -471,10 +471,33 @@ fn game_by_id(app: &AppHandle, game_id: &str) -> Result<crate::games::Game, Stri
 }
 
 #[tauri::command]
-pub fn save_locations(app: AppHandle, game_id: String) -> Result<crate::saves::GameSaves, String> {
-    let config = config::load(&app)?;
+pub async fn save_locations(
+    app: AppHandle,
+    game_id: String,
+) -> Result<crate::saves::GameSaves, String> {
+    let mut config = config::load(&app)?;
     let game = game_by_id(&app, &game_id)?;
-    crate::saves::inspect_game(&app, &config, &game)
+    let mut result = crate::saves::inspect_game(&app, &config, &game)?;
+    // Jogo encontrado só pelas pastas conhecidas: o manifesto oficial cobre
+    // os títulos restantes e é baixado na primeira necessidade.
+    let needs_manifest =
+        result.locations.iter().all(|location| !location.exists) || result.manifest_game.is_none();
+    if needs_manifest {
+        if let Some(path) = crate::saves::ensure_manifest(&app, &config).await {
+            if config
+                .saves
+                .ludusavi_manifest
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default()
+                .is_empty()
+            {
+                config.saves.ludusavi_manifest = Some(path);
+            }
+            result = crate::saves::inspect_game(&app, &config, &game)?;
+        }
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -866,8 +889,17 @@ pub fn import_save_archive(
 }
 
 #[tauri::command]
-pub fn saves_overview(app: AppHandle) -> Result<Vec<crate::saves::SavesOverviewEntry>, String> {
+pub async fn saves_overview(
+    app: AppHandle,
+) -> Result<Vec<crate::saves::SavesOverviewEntry>, String> {
     let config = config::load(&app)?;
     let report = games::scan_all(&config.manual_folders);
+    let entries = crate::saves::overview(&app, &config, &report.games)?;
+    if !entries.is_empty() {
+        return Ok(entries);
+    }
+    if crate::saves::ensure_manifest(&app, &config).await.is_none() {
+        return Ok(entries);
+    }
     crate::saves::overview(&app, &config, &report.games)
 }

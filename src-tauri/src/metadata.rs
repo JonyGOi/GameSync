@@ -16,8 +16,12 @@ use crate::security;
 const API_BASE: &str = "https://www.steamgriddb.com/api/v2";
 const STEAM_STORE_SEARCH: &str = "https://store.steampowered.com/api/storesearch/";
 const STEAM_CDN: &str = "https://cdn.cloudflare.steamstatic.com/steam/apps";
+const STEAM_ASSETS: &str = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps";
 const GOG_CATALOG: &str = "https://catalog.gog.com/v1/catalog";
 const WIKIPEDIA_API: &str = "https://en.wikipedia.org/w/api.php";
+const YOUTUBE_SEARCH: &str = "https://www.youtube.com/results";
+const YOUTUBE_IMAGE: &str = "https://i.ytimg.com/vi";
+const USER_AGENT: &str = "GameSync/1.3.2 (+https://github.com/JonyGOi/GameSync)";
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60 * 12);
 const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
 
@@ -167,7 +171,7 @@ fn api_url(path: &str, query: &[(&str, String)]) -> String {
 async fn request(key: &str, url: &str) -> Result<Value, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(18))
-        .user_agent("GameSync/1.0")
+        .user_agent(USER_AGENT)
         .build()
         .map_err(|error| format!("Não foi possível preparar a conexão: {error}"))?;
     let response = client
@@ -778,6 +782,7 @@ struct MatchCandidate {
     steam_app_id: Option<u32>,
     gog_id: Option<String>,
     wiki_page_id: Option<u64>,
+    video_id: Option<String>,
     score: i32,
 }
 
@@ -805,7 +810,7 @@ async fn steam_store_search(term: &str) -> Result<Vec<(u32, String)>, String> {
     let url = format!("{STEAM_STORE_SEARCH}?term={encoded}&l=portuguese&cc=BR");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent("GameSync/1.2 (+https://github.com/JonyGOi/GameSync)")
+        .user_agent(USER_AGENT)
         .build()
         .map_err(|error| format!("Não foi possível preparar a busca na Steam: {error}"))?;
     let response = client
@@ -851,7 +856,7 @@ fn encoded_query(term: &str) -> String {
 async fn json_request(url: &str, context: &str) -> Result<Value, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(18))
-        .user_agent("GameSync/1.3.1 (+https://github.com/JonyGOi/GameSync)")
+        .user_agent(USER_AGENT)
         .build()
         .map_err(|error| format!("Não foi possível preparar a conexão com {context}: {error}"))?;
     let response = client
@@ -1046,7 +1051,8 @@ async fn wikipedia_search(term: &str) -> Result<Vec<WikipediaProduct>, String> {
             .and_then(|value| value.get("height"))
             .and_then(Value::as_u64)
             .unwrap_or(0) as u32;
-        let (Some(image_url), true) = (image_url, page_id > 0 && height > width && width >= 280)
+        // Capas oficiais de jogos antigos costumam ter menos de 280px de largura.
+        let (Some(image_url), true) = (image_url, page_id > 0 && height > width && width >= 200)
         else {
             continue;
         };
@@ -1271,6 +1277,67 @@ pub async fn search_sources(
     Ok(scored.into_iter().take(20).map(|(_, item)| item).collect())
 }
 
+const YOUTUBE_ID_KEY: &str = "\"videoId\":\"";
+
+fn youtube_video_ids(html: &str, limit: usize) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut cursor = 0;
+    while ids.len() < limit {
+        let Some(marker) = html[cursor..].find("videoRenderer") else {
+            break;
+        };
+        let rest = &html[cursor + marker..];
+        let Some(key) = rest.find(YOUTUBE_ID_KEY) else {
+            break;
+        };
+        let start = key + YOUTUBE_ID_KEY.len();
+        let Some(end) = rest[start..].find('"') else {
+            break;
+        };
+        cursor += marker + start + end;
+        let id = rest[start..start + end].trim().to_string();
+        if !(4..=16).contains(&id.len()) {
+            continue;
+        }
+        if !id
+            .chars()
+            .all(|character| character.is_alphanumeric() || character == '-' || character == '_')
+        {
+            continue;
+        }
+        if !ids.iter().any(|existing| existing == &id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// Confirma que a miniatura em alta resolução existe para o vídeo.
+async fn youtube_thumbnail_ok(video_id: &str) -> bool {
+    let url = format!("{YOUTUBE_IMAGE}/{video_id}/maxresdefault.jpg");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .user_agent(USER_AGENT)
+        .build();
+    let Ok(client) = client else {
+        return false;
+    };
+    matches!(client.head(url).send().await, Ok(response) if response.status().is_success())
+}
+
+fn youtube_source_for(query: &str, video_id: &str) -> MatchCandidate {
+    MatchCandidate {
+        name: query.to_string(),
+        source: "YouTube",
+        sgdb_id: None,
+        steam_app_id: None,
+        gog_id: None,
+        wiki_page_id: None,
+        video_id: Some(video_id.to_string()),
+        score: 0,
+    }
+}
+
 async fn find_candidates(app: &AppHandle, game: &Game) -> Vec<MatchCandidate> {
     let terms = query_terms(game);
     let key = security::steamgriddb_key().ok().flatten();
@@ -1288,6 +1355,7 @@ async fn find_candidates(app: &AppHandle, game: &Game) -> Vec<MatchCandidate> {
                     steam_app_id: Some(steam_app_id),
                     gog_id: None,
                     wiki_page_id: None,
+                    video_id: None,
                     score: 2000,
                 });
             }
@@ -1308,6 +1376,7 @@ async fn find_candidates(app: &AppHandle, game: &Game) -> Vec<MatchCandidate> {
                     steam_app_id: result.steam_app_id,
                     gog_id: None,
                     wiki_page_id: None,
+                    video_id: None,
                     score: score + 40,
                 });
             }
@@ -1332,6 +1401,7 @@ async fn find_candidates(app: &AppHandle, game: &Game) -> Vec<MatchCandidate> {
                 steam_app_id: Some(steam_app_id),
                 gog_id: None,
                 wiki_page_id: None,
+                video_id: None,
                 score,
             });
         }
@@ -1353,6 +1423,7 @@ async fn find_candidates(app: &AppHandle, game: &Game) -> Vec<MatchCandidate> {
                 steam_app_id: None,
                 gog_id: Some(format!("{}|{}", product.id, product.slug)),
                 wiki_page_id: None,
+                video_id: None,
                 score,
             });
         }
@@ -1372,6 +1443,7 @@ async fn find_candidates(app: &AppHandle, game: &Game) -> Vec<MatchCandidate> {
                     steam_app_id: None,
                     gog_id: None,
                     wiki_page_id: Some(product.page_id),
+                    video_id: None,
                     score,
                 });
             }
@@ -1379,6 +1451,41 @@ async fn find_candidates(app: &AppHandle, game: &Game) -> Vec<MatchCandidate> {
     }
 
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.score));
+    candidates
+}
+
+/// Arte do trailer oficial no YouTube, usada quando nenhuma outra fonte
+/// encontrou o jogo (títulos que saíram da loja da Steam, por exemplo).
+async fn youtube_fallback(game: &Game) -> Vec<MatchCandidate> {
+    let terms = query_terms(game);
+    let mut candidates = Vec::new();
+    if let Some(term) = terms.first() {
+        let query = format!("{term} game trailer");
+        let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+        let url = format!("{YOUTUBE_SEARCH}?search_query={encoded}&sp=EgIQAQ%253D%253D");
+        if let Ok(client) = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent(USER_AGENT)
+            .build()
+        {
+            if let Ok(response) = client
+                .get(url)
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .send()
+                .await
+            {
+                if let Ok(body) = response.text().await {
+                    for video_id in youtube_video_ids(&body, 5) {
+                        if youtube_thumbnail_ok(&video_id).await {
+                            candidates.push(youtube_source_for(term, &video_id));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     candidates
 }
 
@@ -1419,13 +1526,29 @@ async fn fill_from_steam(
         .unwrap_or_default();
     let mut applied = Vec::new();
     for kind in missing {
+        let legacy = format!("{STEAM_CDN}/{steam_app_id}");
+        let assets = format!("{STEAM_ASSETS}/{steam_app_id}");
         let urls: Vec<String> = match kind.as_str() {
             "grid" => vec![
-                format!("{STEAM_CDN}/{steam_app_id}/library_600x900_2x.jpg"),
-                format!("{STEAM_CDN}/{steam_app_id}/library_600x900.jpg"),
+                format!("{STEAM_ASSETS}/{steam_app_id}/library_600x900_2x.jpg"),
+                format!("{assets}/library_600x900_2x.jpg"),
+                format!("{legacy}/library_600x900_2x.jpg"),
+                format!("{STEAM_ASSETS}/{steam_app_id}/library_600x900.jpg"),
+                format!("{assets}/library_600x900.jpg"),
+                format!("{legacy}/library_600x900.jpg"),
             ],
-            "hero" => vec![format!("{STEAM_CDN}/{steam_app_id}/library_hero.jpg")],
-            "logo" => vec![format!("{STEAM_CDN}/{steam_app_id}/logo.png")],
+            "hero" => vec![
+                format!("{STEAM_ASSETS}/{steam_app_id}/library_hero.jpg"),
+                format!("{assets}/library_hero.jpg"),
+                format!("{legacy}/library_hero.jpg"),
+                format!("{assets}/header.jpg"),
+                format!("{legacy}/header.jpg"),
+            ],
+            "logo" => vec![
+                format!("{STEAM_ASSETS}/{steam_app_id}/logo.png"),
+                format!("{assets}/logo.png"),
+                format!("{legacy}/logo.png"),
+            ],
             _ => Vec::new(),
         };
         let image_id = steam_asset_id(steam_app_id, kind);
@@ -1467,7 +1590,7 @@ async fn fill_from_steam(
 async fn remote_image_exists(url: &str) -> bool {
     let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .user_agent("GameSync/1.2")
+        .user_agent(USER_AGENT)
         .build()
     else {
         return false;
@@ -1532,8 +1655,77 @@ pub async fn source_gallery(
                 .map_err(|_| "Página da Wikipedia inválida.".to_string())?;
             wikipedia_gallery(page_id).await
         }
+        "YouTube" => {
+            if external_id.is_empty() {
+                return Err("Vídeo do YouTube inválido.".to_string());
+            }
+            Ok(youtube_gallery(external_id))
+        }
         _ => Err(format!("Fonte de artes desconhecida: {source}")),
     }
+}
+
+fn youtube_gallery(video_id: &str) -> ArtworkGallery {
+    let base = format!("{YOUTUBE_IMAGE}/{video_id}");
+    let mut gallery = empty_gallery("YouTube", None);
+    gallery.grid.push(external_asset(
+        &format!("{base}/maxresdefault.jpg"),
+        "grid",
+        1280,
+        720,
+    ));
+    gallery.hero.push(external_asset(
+        &format!("{base}/maxresdefault.jpg"),
+        "hero",
+        1280,
+        720,
+    ));
+    gallery.logo.push(external_asset(
+        &format!("{base}/hqdefault.jpg"),
+        "logo",
+        480,
+        360,
+    ));
+    gallery.icon.push(external_asset(
+        &format!("{base}/mqdefault.jpg"),
+        "icon",
+        320,
+        180,
+    ));
+    gallery
+}
+
+async fn fill_from_youtube(
+    app: &AppHandle,
+    game: &Game,
+    video_id: &str,
+    missing: &[String],
+) -> Result<Vec<String>, String> {
+    let gallery = youtube_gallery(video_id);
+    let mut selections = Vec::new();
+    let mut kinds = Vec::new();
+    for kind in missing {
+        // A capa do vídeo serve como capa vertical (grid) ou banner (hero).
+        let assets = match kind.as_str() {
+            "hero" => &gallery.hero,
+            "grid" => &gallery.grid,
+            "icon" => &gallery.icon,
+            _ => continue,
+        };
+        if let Some(asset) = assets.first() {
+            selections.push(SelectedArtwork {
+                asset_type: kind.clone(),
+                image_id: asset.id,
+                url: asset.url.clone(),
+            });
+            kinds.push(kind.clone());
+        }
+    }
+    if selections.is_empty() {
+        return Err("O vídeo não tem artes para os tipos que faltam.".to_string());
+    }
+    apply_external_source(app, &game.id, "YouTube", selections).await?;
+    Ok(kinds)
 }
 
 async fn fill_from_source(
@@ -1638,9 +1830,16 @@ pub async fn auto_apply(
         });
     }
 
-    let candidates = find_candidates(app, game).await;
+    let mut candidates = find_candidates(app, game).await;
+    // A busca no YouTube só roda quando as fontes principais não trouxeram nada:
+    // a arte do trailer é a última alternativa para jogos fora da loja da Steam.
+    let has_primary = candidates.iter().any(|candidate| candidate.score >= 470);
+    if !has_primary {
+        candidates.extend(youtube_fallback(game).await);
+    }
     let mut errors = Vec::new();
-    for candidate in candidates.iter().filter(|candidate| candidate.score >= 470) {
+    // O resultado do YouTube vem com score 0 e é avaliado por último.
+    for candidate in candidates.iter() {
         let result = match candidate.source {
             "SteamGridDB" => {
                 let Some(sgdb_id) = candidate.sgdb_id else {
@@ -1713,6 +1912,38 @@ pub async fn auto_apply(
                 });
             }
             Err(error) => errors.push(format!("{}: {error}", candidate.name)),
+        }
+    }
+
+    // Última alternativa: arte pública de um trailer no YouTube, útil para
+    // jogos que saíram da loja da Steam.
+    if let Some(video_id) = candidates
+        .iter()
+        .find_map(|candidate| candidate.video_id.as_deref())
+    {
+        match fill_from_youtube(app, game, video_id, &missing).await {
+            Ok(applied) if !applied.is_empty() => {
+                let artwork = config::load(app)?
+                    .metadata
+                    .custom_artwork
+                    .get(&game.id)
+                    .cloned()
+                    .unwrap_or_default();
+                if artwork.grid.is_some() || artwork.hero.is_some() {
+                    log::info!("Arte do YouTube aplicada a {}", game.name);
+                    return Ok(AutoArtworkReport {
+                        game_id: game.id.clone(),
+                        source: "YouTube".to_string(),
+                        match_name: game.name.clone(),
+                        steam_app_id: game.steam_app_id,
+                        sgdb_game_id: artwork.sgdb_game_id,
+                        applied,
+                        artwork,
+                    });
+                }
+            }
+            Ok(_) => {}
+            Err(error) => errors.push(format!("YouTube: {error}")),
         }
     }
 
@@ -1807,6 +2038,8 @@ fn is_trusted_image_url(url: &str) -> bool {
             || host == "steamcdn-a.akamaihd.net"
             || host.ends_with("gog-statics.com")
             || host.ends_with("wikimedia.org")
+            || host == "ytimg.com"
+            || host.ends_with(".ytimg.com")
     });
     parsed.scheme() == "https" && trusted_host
 }
@@ -1820,7 +2053,7 @@ async fn download_image(url: &str) -> Result<(Vec<u8>, &'static str), String> {
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
-        .user_agent("GameSync/1.0")
+        .user_agent(USER_AGENT)
         .build()
         .map_err(|error| format!("Não foi possível preparar o download: {error}"))?;
     let response = client
@@ -1895,7 +2128,7 @@ pub async fn apply_external_source(
     if game_id.trim().is_empty() || selections.is_empty() {
         return Err("Escolha pelo menos uma arte para aplicar.".to_string());
     }
-    if !matches!(source, "Steam" | "GOG" | "Wikipedia") {
+    if !matches!(source, "Steam" | "GOG" | "Wikipedia" | "YouTube") {
         return Err("Fonte de artes inválida.".to_string());
     }
     let mut config = config::load(app)?;

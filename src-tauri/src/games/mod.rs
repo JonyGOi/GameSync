@@ -17,6 +17,8 @@ pub fn scan_all(manual_folders: &[String]) -> ScanReport {
     let mut outcome = ScanOutcome::new();
 
     steam::scan(&mut outcome);
+    #[cfg(windows)]
+    xbox::scan_custom_roots(&mut outcome, manual_folders);
     epic::scan(&mut outcome);
     gog::scan(&mut outcome);
     ea::scan(&mut outcome);

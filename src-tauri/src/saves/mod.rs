@@ -225,7 +225,7 @@ pub fn discover_locations(
                 } else {
                     manifest_status = "Jogo não encontrado no manifesto Ludusavi".to_string();
                     manifest_hint = Some(
-                        "Adicione uma pasta manual de saves nas configurações do jogo ou atualize o manifesto."
+                        "Você pode adicionar uma pasta de saves manualmente nas configurações do jogo."
                             .to_string(),
                     );
                 }
@@ -238,9 +238,11 @@ pub fn discover_locations(
         }
     } else {
         manifest_status = "Manifesto Ludusavi ainda não baixado".to_string();
-        manifest_hint = Some(
-            "Baixe o manifesto em Configurações para detectar saves automaticamente.".to_string(),
-        );
+        manifest_hint =
+            Some("Abrir as configurações de saves baixa o manifesto automaticamente.".to_string());
+    }
+    for path in ludusavi::builtin_locations(game) {
+        raw.push((path, "builtin".to_string()));
     }
     if let Some(custom) = config.saves.custom_locations.get(&game.id) {
         for location in custom {
@@ -633,6 +635,62 @@ pub fn manifest_status(app: &AppHandle, config: &AppConfig) -> Result<ManifestSt
     })
 }
 
+/// Baixa o manifesto quando ainda não existe (ou está inválido), para que a
+/// detecção de saves funcione sem nenhuma configuração manual.
+pub async fn ensure_manifest(app: &AppHandle, config: &AppConfig) -> Option<String> {
+    let path = match config.saves.ludusavi_manifest.as_deref() {
+        Some(value) if !value.trim().is_empty() => PathBuf::from(value),
+        _ => match crate::paths::cache_dir(app) {
+            Ok(cache) => ludusavi::default_manifest_path(&cache),
+            Err(_) => return None,
+        },
+    };
+    let temp = path.with_extension("yaml.tmp");
+    if !path.exists() && temp.exists() {
+        if matches!(ludusavi::load_manifest(&temp), Ok(manifest) if manifest.game_count() > 0) {
+            replace_manifest_file(&temp, &path).ok();
+        }
+    }
+    if path.exists() {
+        match ludusavi::load_manifest(&path) {
+            Ok(manifest) if manifest.game_count() > 0 => {
+                return Some(path.display().to_string());
+            }
+            _ => {}
+        }
+    }
+    match download_manifest(app, config).await {
+        Ok(status) => Some(status.path),
+        Err(error) => {
+            log::warn!("Não foi possível baixar o manifesto Ludusavi: {error}");
+            None
+        }
+    }
+}
+
+/// Troca o manifesto antigo pelo novo sem deixar o aplicativo sem manifesto
+/// caso a operação falhe no meio do caminho.
+fn replace_manifest_file(temp: &Path, target: &Path) -> Result<(), String> {
+    if target.exists() {
+        let backup = target.with_extension("yaml.old");
+        fs::rename(target, &backup)
+            .map_err(|error| format!("Não foi possível atualizar o manifesto: {error}"))?;
+        match fs::rename(temp, target) {
+            Ok(()) => {
+                fs::remove_file(&backup).ok();
+                Ok(())
+            }
+            Err(error) => {
+                fs::rename(&backup, target).ok();
+                Err(format!("Não foi possível atualizar o manifesto: {error}"))
+            }
+        }
+    } else {
+        fs::rename(temp, target)
+            .map_err(|error| format!("Não foi possível atualizar o manifesto: {error}"))
+    }
+}
+
 pub async fn download_manifest(
     app: &AppHandle,
     config: &AppConfig,
@@ -649,7 +707,10 @@ pub async fn download_manifest(
     let response = reqwest::Client::new()
         .get(ludusavi::MANIFEST_URL)
         .timeout(std::time::Duration::from_secs(90))
-        .header("User-Agent", "GameSync/1.0")
+        .header(
+            "User-Agent",
+            "GameSync/1.3.2 (+https://github.com/JonyGOi/GameSync)",
+        )
         .send()
         .await
         .map_err(|error| format!("Não foi possível baixar o manifesto: {error}"))?;
@@ -663,17 +724,13 @@ pub async fn download_manifest(
     if bytes.len() < 1024 {
         return Err("O manifesto baixado parece incompleto.".to_string());
     }
-    let temp = path.with_extension("yaml.tmp");
-    fs::write(&temp, &bytes)
-        .map_err(|error| format!("Não foi possível gravar o manifesto: {error}"))?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|error| format!("O manifesto não está em UTF-8: {error}"))?;
     ludusavi::Manifest::parse(text)?;
-    if path.exists() {
-        fs::remove_file(&path).ok();
-    }
-    fs::rename(&temp, &path)
-        .map_err(|error| format!("Não foi possível atualizar o manifesto: {error}"))?;
+    let temp = path.with_extension("yaml.tmp");
+    fs::write(&temp, &bytes)
+        .map_err(|error| format!("Não foi possível gravar o manifesto: {error}"))?;
+    replace_manifest_file(&temp, &path)?;
     manifest_status(app, config)
 }
 
