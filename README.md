@@ -231,7 +231,7 @@ npm run tauri build
 
 Artefatos em `src-tauri/target/release/bundle/`:
 
-- Windows: `nsis/GameSync_1.2.0_x64-setup.exe`, `msi/GameSync_1.2.0_x64_en-US.msi` e o portátil `GameSync_1.2.0_x64_portable.exe`;
+- Windows: `nsis/GameSync_1.2.0_x64-setup.exe`, `msi/GameSync_1.2.0_x64_pt-BR.msi` e o portátil `GameSync_1.2.0_x64_portable.exe`;
 - Linux: `appimage/GameSync_1.2.0_amd64.AppImage` e `deb/GameSync_1.2.0_amd64.deb`.
 
 Para gerar apenas o executável portátil (Windows, com `rclone.exe` em
