@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use tauri::AppHandle;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
 
 use crate::config::{self, AppConfig};
 use crate::games::{self, ScanReport};
@@ -177,6 +178,118 @@ pub async fn auto_apply_artwork(
     let report = crate::metadata::auto_apply(&app, &game, false).await?;
     sync_steam_artwork(&app, &game_id);
     Ok(report)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkArtworkReport {
+    pub total: usize,
+    pub downloaded: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub errors: Vec<String>,
+    pub report: ScanReport,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArtworkBulkProgress {
+    current: usize,
+    total: usize,
+    game: String,
+}
+
+#[tauri::command]
+pub async fn search_artwork_sources(
+    app: AppHandle,
+    query: String,
+) -> Result<Vec<crate::metadata::ArtworkSourceMatch>, String> {
+    crate::metadata::search_sources(&app, &query).await
+}
+
+#[tauri::command]
+pub async fn artwork_source_gallery(
+    app: AppHandle,
+    source: String,
+    external_id: String,
+) -> Result<crate::metadata::ArtworkGallery, String> {
+    crate::metadata::source_gallery(&app, &source, &external_id).await
+}
+
+#[tauri::command]
+pub async fn apply_external_artwork(
+    app: AppHandle,
+    game_id: String,
+    source: String,
+    selections: Vec<crate::metadata::SelectedArtwork>,
+) -> Result<crate::metadata::AppliedArtwork, String> {
+    let applied =
+        crate::metadata::apply_external_source(&app, &game_id, &source, selections).await?;
+    sync_steam_artwork(&app, &game_id);
+    Ok(applied)
+}
+
+#[tauri::command]
+pub async fn auto_apply_all_artwork(app: AppHandle) -> Result<BulkArtworkReport, String> {
+    let config = config::load(&app)?;
+    let mut all = games::scan_all(&config.manual_folders);
+    crate::metadata::apply_config(&mut all.games, &config);
+    let library_total = all.games.len();
+    let targets: Vec<games::Game> = all
+        .games
+        .into_iter()
+        .filter(|game| {
+            config
+                .metadata
+                .custom_artwork
+                .get(&game.id)
+                .map_or(true, |artwork| artwork.grid.is_none())
+        })
+        .collect();
+    let total = targets.len();
+    let mut downloaded = 0;
+    let mut failed = 0;
+    let mut errors = Vec::new();
+    for (index, game) in targets.iter().enumerate() {
+        let _ = app.emit(
+            "artwork-bulk-progress",
+            ArtworkBulkProgress {
+                current: index + 1,
+                total,
+                game: game.name.clone(),
+            },
+        );
+        match crate::metadata::auto_apply(&app, game, false).await {
+            Ok(report) if report.applied.iter().any(|kind| kind == "grid") => {
+                downloaded += 1;
+            }
+            Ok(report) if report.applied.is_empty() => {
+                log::debug!("Capa já disponível para {}: {}", game.name, report.source);
+            }
+            Ok(report) => {
+                failed += 1;
+                errors.push(format!(
+                    "{}: {} não forneceu uma capa ({}).",
+                    game.name,
+                    report.source,
+                    report.applied.join(", ")
+                ));
+            }
+            Err(error) => {
+                failed += 1;
+                errors.push(format!("{}: {error}", game.name));
+            }
+        }
+    }
+    let report = rescan_with_artwork(&app)?;
+    Ok(BulkArtworkReport {
+        total,
+        downloaded,
+        skipped: library_total.saturating_sub(total),
+        failed,
+        errors,
+        report,
+    })
 }
 
 #[tauri::command]
@@ -498,6 +611,7 @@ pub async fn connect_google_drive(app: AppHandle) -> Result<AppConfig, String> {
     crate::saves::rclone::save_google_drive_token(&token)?;
     let mut config = config::load(&app)?;
     config.cloud.enabled = true;
+    config.cloud.auto_sync = true;
     config.cloud.provider = "google-drive".to_string();
     config.cloud.remote = Some("gamesync-drive:".to_string());
     if config.cloud.folder.trim().is_empty() {

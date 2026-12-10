@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
+  ChevronDown,
   Cloud,
   Database,
   Download,
@@ -10,6 +11,7 @@ import {
   HardDrive,
   Image,
   KeyRound,
+  LogIn,
   LoaderCircle,
   MonitorUp,
   PackageOpen,
@@ -17,6 +19,7 @@ import {
   Save,
   ShieldCheck,
   Trash2,
+  TriangleAlert,
   Wand2
 } from "lucide-react";
 import type {
@@ -56,6 +59,12 @@ const CLOUD_PROVIDERS = [
   { id: "webdav", label: "WebDAV / Nextcloud" }
 ];
 
+function messageOf(reason: unknown): string | undefined {
+  if (typeof reason === "string") return reason;
+  if (reason instanceof Error) return reason.message;
+  return undefined;
+}
+
 interface SettingsPageProps {
   config: AppConfig | null;
   busy: boolean;
@@ -67,6 +76,7 @@ interface SettingsPageProps {
   onConfig: (config: AppConfig) => void;
   onLibraryRefresh: () => Promise<void>;
   onShowOnboarding: () => void;
+  focusCloud?: number;
   onNotify: (kind: "success" | "error" | "info", title: string, description?: string) => void;
 }
 
@@ -81,6 +91,7 @@ export function SettingsPage({
   onConfig,
   onLibraryRefresh,
   onShowOnboarding,
+  focusCloud = 0,
   onNotify
 }: SettingsPageProps) {
   const [key, setKey] = useState("");
@@ -98,6 +109,9 @@ export function SettingsPage({
   const [credentials, setCredentials] = useState<CloudCredentialsStatus | null>(null);
   const [credentialsDraft, setCredentialsDraft] = useState("");
   const [savingCredentials, setSavingCredentials] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const cloudSectionRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (config?.steam) setSteamForm(config.steam);
@@ -108,6 +122,15 @@ export function SettingsPage({
   useEffect(() => {
     void refreshInfrastructure();
   }, []);
+
+  useEffect(() => {
+    if (!focusCloud) return;
+    const timer = window.setTimeout(() => {
+      cloudSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      setAdvancedOpen(false);
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [focusCloud]);
 
   async function refreshInfrastructure() {
     const [manifestState, cloudState, credentialState] = await Promise.all([
@@ -138,6 +161,7 @@ export function SettingsPage({
 
   async function connectDrive() {
     setConnectingDrive(true);
+    setDriveError(null);
     try {
       const updated = await connectGoogleDrive();
       onConfig(updated);
@@ -146,7 +170,9 @@ export function SettingsPage({
       setCloudReport(await cloudStatus().catch(() => null));
       onNotify("success", "Google Drive conectado", "O remote gamesync-drive está pronto para enviar e baixar saves.");
     } catch (reason) {
-      onNotify("error", "Não foi possível conectar o Google Drive", typeof reason === "string" ? reason : undefined);
+      const message = messageOf(reason) ?? "Não foi possível abrir a autorização do Google.";
+      setDriveError(message);
+      onNotify("error", "Não foi possível conectar o Google Drive", message);
     } finally {
       setConnectingDrive(false);
     }
@@ -266,6 +292,10 @@ export function SettingsPage({
       return { ...current, [kind]: { ...current[kind], ...patch } };
     });
   }
+
+  const driveConnected = Boolean(
+    cloudForm?.remote === "gamesync-drive:" && credentials?.configured
+  );
 
   return (
     <div className="settings-page">
@@ -508,12 +538,12 @@ export function SettingsPage({
           </p>
         </section>
 
-        <section className="settings-card settings-card--wide">
+        <section ref={cloudSectionRef} id="cloud-sync" className="settings-card settings-card--wide cloud-settings">
           <div className="settings-card__heading">
             <span className="settings-icon"><Cloud size={19} /></span>
             <div>
               <h2>Sincronização com a nuvem</h2>
-              <p>Google Drive, Dropbox, OneDrive, S3 e WebDAV via rclone.</p>
+              <p>Sincronize seus saves pelo Google Drive em um clique.</p>
             </div>
             <span className={`stage-tag ${cloudReport?.available ? "stage-tag--ok" : ""}`}>
               {cloudReport?.available ? <><CheckCircle2 size={12} /> rclone pronto</> : "rclone ausente"}
@@ -521,113 +551,163 @@ export function SettingsPage({
           </div>
           {cloudForm && (
             <div className="settings-form settings-form--compact">
-              <div className="cloud-connect">
-                <div>
-                  <strong>Conectar com login</strong>
-                  <span>O navegador abre a autorização do Google Drive; o token fica no cofre do sistema.</span>
+              <div className={`cloud-connect ${driveConnected ? "is-connected" : ""}`}>
+                <span className="cloud-connect__icon">
+                  {driveConnected ? <CheckCircle2 size={22} /> : <Cloud size={22} />}
+                </span>
+                <div className="cloud-connect__copy">
+                  <strong>{driveConnected ? "Google Drive conectado" : "Entrar com o Google Drive"}</strong>
+                  <span>
+                    {driveConnected
+                      ? "Seus saves já podem ser enviados para a nuvem. Use o botão ao lado para renovar o acesso."
+                      : "O navegador abre a tela de autorização do Google. O token fica guardado no cofre do sistema."}
+                  </span>
                 </div>
                 <button
                   type="button"
-                  className="button button--secondary button--small"
+                  className="button button--primary button--small"
                   onClick={() => void connectDrive()}
                   disabled={connectingDrive || savingCloud}
                 >
-                  {connectingDrive ? <LoaderCircle size={15} className="spin" /> : <Cloud size={15} />}
-                  {connectingDrive ? "Aguardando autorização…" : "Conectar Google Drive"}
+                  {connectingDrive ? <LoaderCircle size={16} className="spin" /> : <LogIn size={16} />}
+                  {connectingDrive ? "Aguardando…" : driveConnected ? "Reconectar" : "Entrar com Google"}
                 </button>
               </div>
-              <label className="check-row">
-                <input type="checkbox" checked={cloudForm.enabled} onChange={(event) => setCloudForm({ ...cloudForm, enabled: event.target.checked })} />
-                <span>Ativar sincronização de saves com a nuvem</span>
-              </label>
-              <div className="settings-field-grid">
-                <label>
-                  <span>Provedor</span>
-                  <select value={cloudForm.provider} onChange={(event) => setCloudForm({ ...cloudForm, provider: event.target.value })}>
-                    {CLOUD_PROVIDERS.map((provider) => <option key={provider.id} value={provider.id}>{provider.label}</option>)}
-                  </select>
+
+              {connectingDrive && (
+                <div className="cloud-wait" role="status">
+                  <LoaderCircle size={18} className="spin" />
+                  <div>
+                    <strong>Aguardando a autorização no navegador</strong>
+                    <span>Se a aba não abrir, procure a janela do Google no navegador padrão. O GameSync continua aberto aqui.</span>
+                  </div>
+                </div>
+              )}
+
+              {driveError && (
+                <div className="cloud-error" role="alert">
+                  <TriangleAlert size={18} />
+                  <div>
+                    <strong>Não foi possível conectar</strong>
+                    <p>{driveError}</p>
+                  </div>
+                  <button type="button" className="button button--ghost button--tiny" onClick={() => void connectDrive()} disabled={connectingDrive}>
+                    Tentar de novo
+                  </button>
+                </div>
+              )}
+
+              <div className="cloud-options">
+                <label className="check-row">
+                  <input type="checkbox" checked={cloudForm.enabled} onChange={(event) => setCloudForm({ ...cloudForm, enabled: event.target.checked })} />
+                  <span>Ativar sincronização de saves com a nuvem</span>
                 </label>
-                <label>
-                  <span>Remote do rclone</span>
-                  <input value={cloudForm.remote ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, remote: event.target.value || null })} placeholder="gdrive:" />
-                </label>
-                <label>
-                  <span>Pasta dentro do remote</span>
-                  <input value={cloudForm.folder} onChange={(event) => setCloudForm({ ...cloudForm, folder: event.target.value })} placeholder="GameSync" />
-                </label>
-                <label>
-                  <span>Versões mantidas (1–5)</span>
-                  <input type="number" min={1} max={5} value={cloudForm.keepVersions} onChange={(event) => setCloudForm({ ...cloudForm, keepVersions: Number(event.target.value) || 1 })} />
-                </label>
-                <label>
-                  <span>Caminho do rclone (opcional)</span>
-                  <input value={cloudForm.rclonePath ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, rclonePath: event.target.value || null })} placeholder="Detectar no PATH" />
-                </label>
-                <label>
-                  <span>rclone.conf externo (opcional)</span>
-                  <input value={cloudForm.remoteConfigPath ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, remoteConfigPath: event.target.value || null })} placeholder="Usar credenciais do cofre" />
+                <label className="check-row">
+                  <input type="checkbox" checked={cloudForm.autoSync} onChange={(event) => setCloudForm({ ...cloudForm, autoSync: event.target.checked })} />
+                  <span>Enviar automaticamente ao criar um snapshot</span>
                 </label>
               </div>
-              <label className="check-row">
-                <input type="checkbox" checked={cloudForm.autoSync} onChange={(event) => setCloudForm({ ...cloudForm, autoSync: event.target.checked })} />
-                <span>Sincronizar automaticamente ao criar um snapshot</span>
-              </label>
+
               <div className="settings-inline-actions">
-                <button type="button" className="button button--primary button--small" onClick={() => void persistCloud()} disabled={savingCloud}>
+                <button type="button" className="button button--secondary button--small" onClick={() => void persistCloud()} disabled={savingCloud}>
                   {savingCloud ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}
-                  Guardar nuvem
+                  Guardar ajustes
                 </button>
                 <span className="cloud-runtime">
                   <HardDrive size={13} />
                   {cloudReport?.version ?? cloudReport?.message ?? "Verificando rclone…"}
                 </span>
               </div>
+
+              <button
+                type="button"
+                className="cloud-advanced-toggle"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen((current) => !current)}
+              >
+                <span>Avançado</span>
+                <small>Provedor, remote, pastas, rclone e credenciais</small>
+                <ChevronDown size={15} className={advancedOpen ? "is-open" : ""} />
+              </button>
+
+              {advancedOpen && (
+                <div className="cloud-advanced">
+                  <div className="settings-field-grid">
+                    <label>
+                      <span>Provedor</span>
+                      <select value={cloudForm.provider} onChange={(event) => setCloudForm({ ...cloudForm, provider: event.target.value })}>
+                        {CLOUD_PROVIDERS.map((provider) => <option key={provider.id} value={provider.id}>{provider.label}</option>)}
+                      </select>
+                    </label>
+                    <label>
+                      <span>Remote do rclone</span>
+                      <input value={cloudForm.remote ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, remote: event.target.value || null })} placeholder="gdrive:" />
+                    </label>
+                    <label>
+                      <span>Pasta dentro do remote</span>
+                      <input value={cloudForm.folder} onChange={(event) => setCloudForm({ ...cloudForm, folder: event.target.value })} placeholder="GameSync" />
+                    </label>
+                    <label>
+                      <span>Versões mantidas (1–5)</span>
+                      <input type="number" min={1} max={5} value={cloudForm.keepVersions} onChange={(event) => setCloudForm({ ...cloudForm, keepVersions: Number(event.target.value) || 1 })} />
+                    </label>
+                    <label>
+                      <span>Caminho do rclone (opcional)</span>
+                      <input value={cloudForm.rclonePath ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, rclonePath: event.target.value || null })} placeholder="Detectar no PATH" />
+                    </label>
+                    <label>
+                      <span>rclone.conf externo (opcional)</span>
+                      <input value={cloudForm.remoteConfigPath ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, remoteConfigPath: event.target.value || null })} placeholder="Usar credenciais do cofre" />
+                    </label>
+                  </div>
+
+                  <div className="settings-divider" />
+
+                  <div className="settings-subheading">
+                    <div>
+                      <h3>Credenciais do rclone</h3>
+                      <p>O conteúdo de rclone.conf fica no cofre do sistema, nunca no config.json.</p>
+                    </div>
+                    <span className={`stage-tag ${credentials?.configured ? "stage-tag--ok" : ""}`}>
+                      {credentials?.configured ? <><ShieldCheck size={12} /> No cofre</> : "Não configuradas"}
+                    </span>
+                  </div>
+                  {credentials?.configured ? (
+                    <div className="key-status">
+                      <span className="key-status__icon"><KeyRound size={17} /></span>
+                      <div>
+                        <strong>Credenciais guardadas</strong>
+                        <small>{credentials.source ?? "Cofre do sistema"} · remotes disponíveis para o rclone</small>
+                      </div>
+                      <button type="button" className="icon-button icon-button--danger" onClick={() => void clearCredentials()} disabled={savingCredentials} aria-label="Remover credenciais">
+                        {savingCredentials ? <LoaderCircle size={15} className="spin" /> : <Trash2 size={15} />}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="settings-form">
+                      <label>
+                        <span>Conteúdo do rclone.conf</span>
+                        <textarea
+                          rows={5}
+                          value={credentialsDraft}
+                          onChange={(event) => setCredentialsDraft(event.target.value)}
+                          placeholder="[gdrive]\ntype = drive\nscope = drive\ntoken = { ... }"
+                          spellCheck={false}
+                        />
+                      </label>
+                      <button type="button" className="button button--primary button--small" onClick={() => void storeCredentials()} disabled={savingCredentials || !credentialsDraft.trim()}>
+                        {savingCredentials ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}
+                        Validar e guardar
+                      </button>
+                    </div>
+                  )}
+                  <p className="settings-hint">
+                    Gere o arquivo com <strong>rclone config</strong> em qualquer máquina. Se o Google limitar o login automático, use esta opção para importar credenciais próprias.
+                  </p>
+                </div>
+              )}
             </div>
           )}
-
-          <div className="settings-divider" />
-
-          <div className="settings-subheading">
-            <div>
-              <h3>Credenciais do rclone</h3>
-              <p>O conteúdo de rclone.conf é guardado no cofre do sistema, nunca no config.json.</p>
-            </div>
-            <span className={`stage-tag ${credentials?.configured ? "stage-tag--ok" : ""}`}>
-              {credentials?.configured ? <><ShieldCheck size={12} /> No cofre</> : "Não configuradas"}
-            </span>
-          </div>
-          {credentials?.configured ? (
-            <div className="key-status">
-              <span className="key-status__icon"><KeyRound size={17} /></span>
-              <div>
-                <strong>Credenciais guardadas</strong>
-                <small>{credentials.source ?? "Cofre do sistema"} · remotes disponíveis para o rclone</small>
-              </div>
-              <button type="button" className="icon-button icon-button--danger" onClick={() => void clearCredentials()} disabled={savingCredentials} aria-label="Remover credenciais">
-                {savingCredentials ? <LoaderCircle size={15} className="spin" /> : <Trash2 size={15} />}
-              </button>
-            </div>
-          ) : (
-            <div className="settings-form">
-              <label>
-                <span>Conteúdo do rclone.conf</span>
-                <textarea
-                  rows={5}
-                  value={credentialsDraft}
-                  onChange={(event) => setCredentialsDraft(event.target.value)}
-                  placeholder="[gdrive]\ntype = drive\nscope = drive\ntoken = { ... }"
-                  spellCheck={false}
-                />
-              </label>
-              <button type="button" className="button button--primary button--small" onClick={() => void storeCredentials()} disabled={savingCredentials || !credentialsDraft.trim()}>
-                {savingCredentials ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}
-                Validar e guardar
-              </button>
-            </div>
-          )}
-          <p className="settings-hint">
-            Gere o arquivo com <strong>rclone config</strong> em qualquer máquina. No Linux, instale o rclone pelo gerenciador de pacotes; no Windows, o app procura no PATH e na pasta de recursos.
-          </p>
         </section>
 
         <section className="settings-card">

@@ -31,7 +31,7 @@ sincronização em nuvem e backup ZIP. Nada exige privilégios de administrador.
 | --- | --- |
 | **Biblioteca** | Steam, Epic (Heroic/Legendary), GOG, EA App, Ubisoft Connect, Rockstar Games, Xbox/Game Pass, Battle.net, itch.io e pastas manuais |
 | **Descoberta** | Varredura de uma pasta com detecção de jogos e seleção individual antes de adicionar à biblioteca |
-| **Artes** | Busca inteligente por nome, pasta e executável; SteamGridDB com fallback público da Steam e cópia automática para a grade da Steam |
+| **Artes** | Busca inteligente por nome, pasta e executável; SteamGridDB com fallback público da Steam, GOG e Wikipedia; botão para baixar todas as capas e cópia automática para a grade da Steam |
 | **Steam** | Cria e remove atalhos em `shortcuts.vdf`, grava AppID estável, capas, heroes, logos, ícones e configuração de Proton |
 | **Saves** | Mapeamento Ludusavi, caminhos Proton/Wine, snapshots locais, restauração por jogo/local e detecção de conflitos |
 | **Nuvem** | Login direto no Google Drive ou qualquer remote rclone (Dropbox, OneDrive, S3, WebDAV), com retenção de cinco versões |
@@ -117,13 +117,16 @@ SteamGridDB e oferece o campo da chave gratuita. A apresentação pode ser reabe
 ### Artes dos jogos
 
 O botão **Baixar arte automática** procura capa vertical, hero, logo e ícone, aplica no
-GameSync e copia para a grade da Steam quando o jogo já tem atalho. Ao adicionar um jogo
-à Steam, essa busca acontece antes da criação do atalho.
+GameSync e copia para a grade da Steam quando o jogo já tem atalho. Na barra da biblioteca,
+**Baixar todas as capas** faz a mesma busca para todos os jogos que ainda estão sem capa e
+mostra o progresso jogo a jogo. Ao adicionar um jogo à Steam, essa busca acontece antes
+da criação do atalho.
 
 A correspondência não depende só do título exato: o app também usa o nome da pasta de
 instalação, o executável e apelidos conhecidos (por exemplo, `GTA5.exe` → *Grand Theft
 Auto V*). Se a chave da SteamGridDB não estiver configurada ou não houver resultado,
-então busca artes públicas na loja da Steam sem precisar de chave.
+então busca artes públicas na loja da Steam e, como alternativa, no catálogo da GOG e na
+Wikipedia — sem precisar de chave. A busca manual mostra resultados de todas as fontes.
 
 ### SteamGridDB
 
@@ -137,8 +140,13 @@ Credential Manager / Secret Service), nunca em `config.json` ou nos logs.
 ### Nuvem com rclone
 
 O jeito mais simples é abrir **Configurações → Sincronização com a nuvem** e clicar em
-**Conectar Google Drive**. O navegador abre a autorização do Google e o token fica no
-cofre do sistema; o app cria o remote `gamesync-drive:` e ativa a sincronização.
+**Entrar com Google**. O navegador abre a autorização do Google e o token fica no cofre
+do sistema; o app cria o remote `gamesync-drive:` e ativa a sincronização. Provedor,
+remote, pasta, caminho do rclone e credenciais ficam em **Avançado**.
+
+Se o Google responder `403: rate_limit_exceeded`, o limite é do cliente OAuth público do
+rclone, não da sua conta. O GameSync explica o erro na tela; aguarde algumas horas e tente
+de novo ou importe uma configuração própria do rclone em **Avançado**.
 
 O rclone é incluído nos instaladores oficiais gerados pelo workflow de release. Para
 usar outra conta ou provedor, o app também procura `rclone` no `PATH` e em um caminho

@@ -10,17 +10,18 @@ import {
 } from "lucide-react";
 import type {
   ArtworkAsset,
-  ArtworkGallery,
   ArtworkKind,
   ArtworkSelection,
-  Game,
-  SteamGridDbGame
+  ArtworkSourceMatch,
+  Game
 } from "../types";
 import {
   applyBestSteamGridDbArtwork,
+  applyExternalArtwork,
   applySteamGridDbArtwork,
+  artworkSourceGallery,
   artworkUrl,
-  searchSteamGridDb,
+  searchArtworkSources,
   steamGridDbAssets,
   steamGridDbGallery
 } from "../lib/api";
@@ -48,10 +49,8 @@ function messageOf(error: unknown): string {
 
 export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) {
   const [query, setQuery] = useState(game.name);
-  const [results, setResults] = useState<SteamGridDbGame[]>([]);
-  const [gameId, setGameId] = useState<number | null>(game.sgdbGameId);
-  const [gameName, setGameName] = useState(game.name);
-  const [gallery, setGallery] = useState<ArtworkGallery | null>(null);
+  const [results, setResults] = useState<ArtworkSourceMatch[]>([]);
+  const [selectedMatch, setSelectedMatch] = useState<ArtworkSourceMatch | null>(null);
   const [assets, setAssets] = useState<Record<ArtworkKind, ArtworkAsset[]>>({ grid: [], hero: [], logo: [], icon: [] });
   const [tab, setTab] = useState<ArtworkKind>("grid");
   const [selection, setSelection] = useState<Partial<Record<ArtworkKind, ArtworkAsset>>>({});
@@ -61,6 +60,10 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const gameId =
+    selectedMatch?.source === "SteamGridDB" && Number.isFinite(Number(selectedMatch.externalId))
+      ? Number(selectedMatch.externalId)
+      : null;
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -76,12 +79,7 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
   }, [applying, onClose]);
 
   useEffect(() => {
-    if (game.sgdbGameId) {
-      setGameId(game.sgdbGameId);
-      void loadGallery(game.sgdbGameId);
-    } else {
-      void runSearch(game.name, false);
-    }
+    void runSearch(game.name, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [game.id]);
 
@@ -93,12 +91,12 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
     setSearching(true);
     setError(null);
     try {
-      const found = await searchSteamGridDb(term.trim());
+      const found = await searchArtworkSources(term.trim());
       setResults(found);
       if (pickFirst && found.length > 0) {
-        await loadGallery(found[0].id, found[0].name);
+        await loadMatch(found[0]);
       } else if (found.length === 0) {
-        setError("Nenhum jogo correspondente na SteamGridDB. Tente outro nome.");
+        setError("Nenhum jogo encontrado na Steam, GOG ou Wikipedia. Tente outro nome.");
       }
     } catch (reason) {
       setError(messageOf(reason));
@@ -107,30 +105,21 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
     }
   }
 
-  async function loadGallery(sgdbId: number, name?: string) {
-    setGameId(sgdbId);
+  async function loadMatch(match: ArtworkSourceMatch) {
+    setSelectedMatch(match);
     setLoading(true);
     setError(null);
     setSelection({});
     try {
-      const loaded = await steamGridDbGallery(sgdbId);
-      setGallery(loaded);
-      setGameName(name ?? loaded.gameName);
+      const loaded =
+        match.source === "SteamGridDB"
+          ? await steamGridDbGallery(Number(match.externalId))
+          : await artworkSourceGallery(match.source, match.externalId);
       setAssets({ grid: loaded.grid, hero: loaded.hero, logo: loaded.logo, icon: loaded.icon });
-      setResults((current) => {
-        if (current.some((item) => item.id === sgdbId)) return current;
-        return [
-          {
-            id: loaded.sgdbGameId,
-            name: loaded.gameName,
-            releaseDate: null,
-            verified: false,
-            types: [],
-            steamAppId: loaded.steamAppId
-          },
-          ...current
-        ];
-      });
+      const firstKind = (["grid", "hero", "logo", "icon"] as ArtworkKind[]).find(
+        (kind) => (loaded[kind] ?? []).length > 0
+      );
+      if (firstKind) setTab(firstKind);
     } catch (reason) {
       setError(messageOf(reason));
     } finally {
@@ -180,7 +169,7 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
   );
 
   async function applySelected() {
-    if (!gameId || selectedCount === 0) return;
+    if (!selectedMatch || selectedCount === 0) return;
     const choices: ArtworkSelection[] = (["grid", "hero", "logo", "icon"] as ArtworkKind[])
       .filter((kind) => selection[kind])
       .map((kind) => ({
@@ -191,8 +180,12 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
     setApplying(true);
     setError(null);
     try {
-      await applySteamGridDbArtwork(game.id, gameId, choices);
-      onApplied(`Artes da SteamGridDB aplicadas a ${game.name}.`);
+      if (selectedMatch.source === "SteamGridDB" && gameId) {
+        await applySteamGridDbArtwork(game.id, gameId, choices);
+      } else {
+        await applyExternalArtwork(game.id, selectedMatch.source, choices);
+      }
+      onApplied(`Artes de ${selectedMatch.source} aplicadas a ${game.name}.`);
       onClose();
     } catch (reason) {
       setError(messageOf(reason));
@@ -202,12 +195,24 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
   }
 
   async function applyBest() {
-    if (!gameId) return;
+    if (!selectedMatch) return;
     setApplying(true);
     setError(null);
     try {
-      await applyBestSteamGridDbArtwork(game.id, gameId);
-      onApplied(`Melhores artes escolhidas automaticamente para ${game.name}.`);
+      if (selectedMatch.source === "SteamGridDB" && gameId) {
+        await applyBestSteamGridDbArtwork(game.id, gameId);
+      } else {
+        const choices: ArtworkSelection[] = (["grid", "hero", "logo", "icon"] as ArtworkKind[])
+          .filter((kind) => (assets[kind] ?? []).length > 0)
+          .map((kind) => ({
+            assetType: kind,
+            imageId: assets[kind][0].id,
+            url: assets[kind][0].url
+          }));
+        if (choices.length === 0) throw new Error("Nenhuma arte disponível nesta fonte.");
+        await applyExternalArtwork(game.id, selectedMatch.source, choices);
+      }
+      onApplied(`Melhores artes de ${selectedMatch.source} aplicadas a ${game.name}.`);
       onClose();
     } catch (reason) {
       setError(messageOf(reason));
@@ -227,9 +232,13 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
       >
         <header className="artwork-dialog__header">
           <div>
-            <div className="eyebrow">SteamGridDB</div>
+            <div className="eyebrow">Artes do jogo</div>
             <h2 id="artwork-dialog-title">Galeria de {game.name}</h2>
-            <p>{gameId ? `Jogo selecionado: ${gameName}` : "Busque o jogo para carregar as artes."}</p>
+            <p>
+              {selectedMatch
+                ? `Fonte: ${selectedMatch.source} · ${selectedMatch.name}`
+                : "Busque o jogo para carregar as artes."}
+            </p>
           </div>
           <button type="button" className="dialog-close dialog-close--static" onClick={onClose} disabled={applying} aria-label="Fechar">
             <X size={19} />
@@ -245,8 +254,8 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !searching) void runSearch(query, true);
               }}
-              placeholder="Nome do jogo na SteamGridDB"
-              aria-label="Buscar jogo na SteamGridDB"
+              placeholder="Nome do jogo (Steam, GOG ou Wikipedia)"
+              aria-label="Buscar jogo em fontes de artes"
             />
           </div>
           <button
@@ -262,23 +271,30 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
 
         {results.length > 0 && (
           <div className="artwork-results">
-            {results.slice(0, 8).map((result) => (
+            {results.slice(0, 12).map((result) => (
               <button
                 type="button"
-                key={result.id}
-                className={`artwork-result ${gameId === result.id ? "is-active" : ""}`}
-                onClick={() => void loadGallery(result.id, result.name)}
+                key={`${result.source}:${result.externalId}`}
+                className={`artwork-result ${
+                  selectedMatch?.source === result.source && selectedMatch.externalId === result.externalId
+                    ? "is-active"
+                    : ""
+                }`}
+                onClick={() => void loadMatch(result)}
                 disabled={loading || applying}
+                title={result.subtitle ?? result.source}
               >
                 <span>{result.name}</span>
                 {result.verified && <Check size={12} />}
-                {result.steamAppId && <small>App {result.steamAppId}</small>}
+                <small>{result.source}</small>
               </button>
             ))}
           </div>
         )}
 
-        {gameId && (
+        {error && <div className="artwork-error">{error}</div>}
+
+        {selectedMatch && (
           <>
             <div className="artwork-toolbar">
               <div className="artwork-tabs" role="tablist">
@@ -300,6 +316,7 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
               <span className="artwork-hint">{KINDS.find((item) => item.id === tab)?.hint}</span>
             </div>
 
+            {gameId && (
             <div className="artwork-filters">
               <span className="artwork-filters__label">Estilo</span>
               {STYLES.map((style) => (
@@ -320,8 +337,7 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
                 Aplicar filtros
               </button>
             </div>
-
-            {error && <div className="artwork-error">{error}</div>}
+            )}
 
             <div className={`artwork-grid artwork-grid--${tab}`} aria-busy={loading}>
               {loading && visibleAssets.length === 0 && (
@@ -331,7 +347,7 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
                 <div className="artwork-empty">
                   <ImageIcon size={24} />
                   <strong>Nenhuma arte neste filtro</strong>
-                  <p>Desmarque estilos ou reative conteúdo sensível para ver mais opções.</p>
+                  <p>{gameId ? "Desmarque estilos ou reative conteúdo sensível para ver mais opções." : "Tente outra fonte ou outro nome para este jogo."}</p>
                 </div>
               )}
               {visibleAssets.map((asset) => {
@@ -358,7 +374,7 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
           </>
         )}
 
-        {!gameId && !loading && (
+        {!selectedMatch && !loading && (
           <div className="artwork-intro">
             <Wand2 size={26} />
             <strong>Encontre a arte perfeita</strong>
@@ -378,11 +394,11 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
             <button type="button" className="button button--secondary" onClick={onClose} disabled={applying}>
               Cancelar
             </button>
-            <button type="button" className="button button--secondary" onClick={() => void applyBest()} disabled={!gameId || loading || applying}>
+            <button type="button" className="button button--secondary" onClick={() => void applyBest()} disabled={!selectedMatch || loading || applying}>
               {applying ? <LoaderCircle size={15} className="spin" /> : <Wand2 size={15} />}
               Melhor automática
             </button>
-            <button type="button" className="button button--primary" onClick={() => void applySelected()} disabled={!gameId || selectedCount === 0 || applying}>
+            <button type="button" className="button button--primary" onClick={() => void applySelected()} disabled={!selectedMatch || selectedCount === 0 || applying}>
               {applying ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}
               Aplicar seleção
             </button>

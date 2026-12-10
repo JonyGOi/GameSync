@@ -16,6 +16,8 @@ use crate::security;
 const API_BASE: &str = "https://www.steamgriddb.com/api/v2";
 const STEAM_STORE_SEARCH: &str = "https://store.steampowered.com/api/storesearch/";
 const STEAM_CDN: &str = "https://cdn.cloudflare.steamstatic.com/steam/apps";
+const GOG_CATALOG: &str = "https://catalog.gog.com/v1/catalog";
+const WIKIPEDIA_API: &str = "https://en.wikipedia.org/w/api.php";
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60 * 12);
 const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
 
@@ -106,6 +108,35 @@ pub struct AutoArtworkReport {
     pub sgdb_game_id: Option<u64>,
     pub applied: Vec<String>,
     pub artwork: GameArtwork,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtworkSourceMatch {
+    pub source: String,
+    pub external_id: String,
+    pub name: String,
+    pub subtitle: Option<String>,
+    pub thumb: Option<String>,
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone)]
+struct GogProduct {
+    id: String,
+    slug: String,
+    title: String,
+    cover_vertical: Option<String>,
+    cover_horizontal: Option<String>,
+    logo: Option<String>,
+    background: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct WikipediaProduct {
+    page_id: u64,
+    title: String,
+    image_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -745,6 +776,8 @@ struct MatchCandidate {
     source: &'static str,
     sgdb_id: Option<u64>,
     steam_app_id: Option<u32>,
+    gog_id: Option<String>,
+    wiki_page_id: Option<u64>,
     score: i32,
 }
 
@@ -811,6 +844,332 @@ async fn steam_store_search(term: &str) -> Result<Vec<(u32, String)>, String> {
         .unwrap_or_default())
 }
 
+fn encoded_query(term: &str) -> String {
+    url::form_urlencoded::byte_serialize(term.as_bytes()).collect()
+}
+
+async fn json_request(url: &str, context: &str) -> Result<Value, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(18))
+        .user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 GameSync/1.2",
+        )
+        .build()
+        .map_err(|error| format!("Não foi possível preparar a conexão com {context}: {error}"))?;
+    let response = client
+        .get(url)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|error| format!("Falha ao consultar {context}: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "{context} respondeu com HTTP {}.",
+            response.status().as_u16()
+        ));
+    }
+    response
+        .json::<Value>()
+        .await
+        .map_err(|error| format!("Resposta inválida de {context}: {error}"))
+}
+
+fn normalized_source_url(value: &str) -> String {
+    if value.starts_with("//") {
+        format!("https:{value}")
+    } else {
+        value.to_string()
+    }
+}
+
+fn gog_queries(term: &str) -> Vec<String> {
+    let mut queries = vec![term.trim().to_string()];
+    let ignored = ["the", "of", "and", "a", "an", "de", "do", "da"];
+    if let Some(token) = term
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|token| token.len() >= 4 && !ignored.contains(&token.to_lowercase().as_str()))
+        .max_by_key(|token| token.len())
+    {
+        if !token.eq_ignore_ascii_case(term.trim()) {
+            queries.push(token.to_string());
+        }
+    }
+    queries
+}
+
+async fn gog_fetch(query: &str) -> Result<Vec<GogProduct>, String> {
+    let encoded = encoded_query(query).replace('+', "%20");
+    let url = format!("{GOG_CATALOG}?query={encoded}&limit=10&countryCode=US&locale=en-US");
+    let document = json_request(&url, "a loja da GOG").await?;
+    let mut products = Vec::new();
+    for item in document
+        .get("products")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if !matches!(
+            item.get("productType").and_then(Value::as_str),
+            Some("game") | Some("pack")
+        ) {
+            continue;
+        }
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if title.trim().is_empty() || looks_like_extra(title) {
+            continue;
+        }
+        let id = item.get("id").and_then(|value| {
+            value
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| value.as_u64().map(|id| id.to_string()))
+        });
+        let slug = item.get("slug").and_then(Value::as_str);
+        let cover_vertical = item.get("coverVertical").and_then(Value::as_str);
+        let (Some(id), Some(slug), Some(cover_vertical)) = (id, slug, cover_vertical) else {
+            continue;
+        };
+        products.push(GogProduct {
+            id,
+            slug: slug.to_string(),
+            title: title.to_string(),
+            cover_vertical: Some(normalized_source_url(cover_vertical)),
+            cover_horizontal: item
+                .get("coverHorizontal")
+                .and_then(Value::as_str)
+                .map(normalized_source_url),
+            logo: item
+                .get("logo")
+                .and_then(Value::as_str)
+                .map(normalized_source_url),
+            background: item
+                .get("galaxyBackgroundImage")
+                .and_then(Value::as_str)
+                .map(normalized_source_url),
+        });
+    }
+    Ok(products)
+}
+
+fn gog_title_matches(term: &str, title: &str) -> bool {
+    if score_title(term, title, false, false) < 470 {
+        return false;
+    }
+    if term.split_whitespace().count() > 1 {
+        return true;
+    }
+    let query_tokens = title_tokens(term);
+    title_tokens(title).difference(&query_tokens).all(|token| {
+        [
+            "edition",
+            "remastered",
+            "definitive",
+            "deluxe",
+            "ultimate",
+            "complete",
+            "goty",
+            "game",
+            "of",
+            "the",
+            "year",
+            "director",
+            "cut",
+            "enhanced",
+            "gold",
+            "classic",
+        ]
+        .contains(&token.as_str())
+    })
+}
+
+async fn gog_store_search(term: &str) -> Result<Vec<GogProduct>, String> {
+    let mut seen = BTreeSet::new();
+    for query in gog_queries(term) {
+        let Ok(products) = gog_fetch(&query).await else {
+            continue;
+        };
+        let relevant: Vec<GogProduct> = products
+            .into_iter()
+            .filter(|product| gog_title_matches(term, &product.title))
+            .collect();
+        if relevant.is_empty() {
+            continue;
+        }
+        return Ok(relevant
+            .into_iter()
+            .filter(|product| seen.insert(product.id.clone()))
+            .collect());
+    }
+    Ok(Vec::new())
+}
+
+async fn gog_lookup(id: &str, slug: &str) -> Result<GogProduct, String> {
+    let term = slug.replace(['-', '_'], " ");
+    for product in gog_store_search(&term).await.unwrap_or_default() {
+        if product.id == id {
+            return Ok(product);
+        }
+    }
+    Err("O produto não está mais disponível na GOG.".to_string())
+}
+
+async fn wikipedia_search(term: &str) -> Result<Vec<WikipediaProduct>, String> {
+    let search = format!("{term} video game");
+    let url = format!(
+        "{WIKIPEDIA_API}?action=query&generator=search&gsrsearch={}&gsrlimit=4&prop=pageimages%7Cinfo&piprop=original&inprop=url&format=json&origin=*",
+        encoded_query(&search)
+    );
+    let document = json_request(&url, "a Wikipedia").await?;
+    let mut products = Vec::new();
+    for page in document
+        .get("query")
+        .and_then(|query| query.get("pages"))
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|pages| pages.values())
+    {
+        let page_id = page.get("pageid").and_then(Value::as_u64).unwrap_or(0);
+        let title = page
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let original = page.get("original");
+        let image_url = original
+            .and_then(|value| value.get("source"))
+            .and_then(Value::as_str);
+        let width = original
+            .and_then(|value| value.get("width"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32;
+        let height = original
+            .and_then(|value| value.get("height"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32;
+        let (Some(image_url), true) = (image_url, page_id > 0 && height > width && width >= 280)
+        else {
+            continue;
+        };
+        let lower = image_url.to_lowercase();
+        if lower.ends_with(".svg") || lower.ends_with(".gif") {
+            continue;
+        }
+        products.push(WikipediaProduct {
+            page_id,
+            title: title.replace(" (video game)", ""),
+            image_url: normalized_source_url(image_url),
+        });
+    }
+    Ok(products)
+}
+
+fn empty_gallery(name: &str, steam_app_id: Option<u32>) -> ArtworkGallery {
+    ArtworkGallery {
+        sgdb_game_id: 0,
+        game_name: name.to_string(),
+        steam_app_id,
+        grid: Vec::new(),
+        hero: Vec::new(),
+        logo: Vec::new(),
+        icon: Vec::new(),
+    }
+}
+
+fn url_asset_id(url: &str) -> u64 {
+    let digest = Sha256::digest(url.as_bytes());
+    u64::from_be_bytes(digest[..8].try_into().unwrap_or([0; 8]))
+}
+
+fn external_asset(url: &str, kind: &str, width: u32, height: u32) -> ArtworkAsset {
+    ArtworkAsset {
+        id: url_asset_id(url),
+        url: url.to_string(),
+        thumb: url.to_string(),
+        width,
+        height,
+        style: match kind {
+            "grid" => "official",
+            "hero" => "official",
+            "logo" => "official",
+            _ => "official",
+        }
+        .to_string(),
+        mime: if url.to_lowercase().ends_with(".png") {
+            "image/png".to_string()
+        } else {
+            "image/jpeg".to_string()
+        },
+        author: String::new(),
+        score: 100,
+        upvotes: 100,
+        downvotes: 0,
+        nsfw: false,
+        humor: false,
+        epilepsy: false,
+        language: String::new(),
+    }
+}
+
+fn gog_gallery(product: &GogProduct) -> ArtworkGallery {
+    let mut gallery = empty_gallery(&product.title, None);
+    if let Some(url) = product.cover_vertical.as_deref() {
+        gallery.grid.push(external_asset(url, "grid", 600, 900));
+    }
+    if let Some(url) = product.cover_horizontal.as_deref() {
+        gallery.hero.push(external_asset(url, "hero", 1920, 620));
+    }
+    if let Some(url) = product.background.as_deref() {
+        let asset = external_asset(url, "hero", 1920, 620);
+        if gallery.hero.first().map(|hero| hero.url.as_str()) != Some(url) {
+            gallery.hero.push(asset);
+        }
+    }
+    if let Some(url) = product.logo.as_deref() {
+        gallery.logo.push(external_asset(url, "logo", 512, 512));
+    }
+    gallery
+}
+
+async fn wikipedia_gallery(page_id: u64) -> Result<ArtworkGallery, String> {
+    let url = format!(
+        "{WIKIPEDIA_API}?action=query&pageids={page_id}&prop=pageimages%7Cinfo&piprop=original&inprop=url&format=json&origin=*"
+    );
+    let document = json_request(&url, "a Wikipedia").await?;
+    let page = document
+        .get("query")
+        .and_then(|query| query.get("pages"))
+        .and_then(Value::as_object)
+        .and_then(|pages| pages.values().next())
+        .ok_or_else(|| "A página da Wikipedia não foi encontrada.".to_string())?;
+    let title = page.get("title").and_then(Value::as_str).unwrap_or("Jogo");
+    let original = page.get("original");
+    let image_url = original
+        .and_then(|value| value.get("source"))
+        .and_then(Value::as_str);
+    let width = original
+        .and_then(|value| value.get("width"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    let height = original
+        .and_then(|value| value.get("height"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    let Some(image_url) = image_url else {
+        return Err("A Wikipedia não tem uma capa para este jogo.".to_string());
+    };
+    let mut gallery = empty_gallery(title, None);
+    gallery.grid.push(external_asset(
+        &normalized_source_url(image_url),
+        "grid",
+        width.max(600),
+        height.max(900),
+    ));
+    Ok(gallery)
+}
+
 async fn steamgriddb_game_for_app(
     app: &AppHandle,
     key: &str,
@@ -823,6 +1182,96 @@ async fn steamgriddb_game_for_app(
         return None;
     }
     Some((id, string_value(&payload, "name")))
+}
+
+pub async fn search_sources(
+    app: &AppHandle,
+    query: &str,
+) -> Result<Vec<ArtworkSourceMatch>, String> {
+    let term = query.trim();
+    if term.len() < 2 {
+        return Err("Digite pelo menos dois caracteres para buscar.".to_string());
+    }
+    let mut scored: Vec<(i32, ArtworkSourceMatch)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut push = |score: i32, item: ArtworkSourceMatch| {
+        let key = format!("{}:{}", item.source, normalized_title(&item.name));
+        if seen.insert(key) {
+            scored.push((score, item));
+        }
+    };
+
+    if let Ok(results) = search(app, term).await {
+        for result in results.into_iter().take(8) {
+            push(
+                score_title(term, &result.name, result.verified, false) + 40,
+                ArtworkSourceMatch {
+                    source: "SteamGridDB".to_string(),
+                    external_id: result.id.to_string(),
+                    name: result.name,
+                    subtitle: Some("SteamGridDB".to_string()),
+                    thumb: None,
+                    verified: result.verified,
+                },
+            );
+        }
+    }
+
+    if let Ok(results) = steam_store_search(term).await {
+        for (app_id, name) in results.into_iter().take(8) {
+            push(
+                score_title(term, &name, false, false) + 20,
+                ArtworkSourceMatch {
+                    source: "Steam".to_string(),
+                    external_id: app_id.to_string(),
+                    name,
+                    subtitle: Some(format!("Steam · App {app_id}")),
+                    thumb: Some(format!("{STEAM_CDN}/{app_id}/header.jpg")),
+                    verified: true,
+                },
+            );
+        }
+    }
+
+    if let Ok(results) = gog_store_search(term).await {
+        for product in results.into_iter().take(8) {
+            push(
+                score_title(term, &product.title, false, false) + 10,
+                ArtworkSourceMatch {
+                    source: "GOG".to_string(),
+                    external_id: format!("{}|{}", product.id, product.slug),
+                    name: product.title,
+                    subtitle: Some("GOG".to_string()),
+                    thumb: product.cover_vertical,
+                    verified: false,
+                },
+            );
+        }
+    }
+
+    if let Ok(results) = wikipedia_search(term).await {
+        for product in results.into_iter().take(4) {
+            push(
+                score_title(term, &product.title, false, false),
+                ArtworkSourceMatch {
+                    source: "Wikipedia".to_string(),
+                    external_id: product.page_id.to_string(),
+                    name: product.title,
+                    subtitle: Some("Wikipedia".to_string()),
+                    thumb: Some(product.image_url),
+                    verified: false,
+                },
+            );
+        }
+    }
+
+    scored.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| left.1.name.cmp(&right.1.name))
+    });
+    Ok(scored.into_iter().take(20).map(|(_, item)| item).collect())
 }
 
 async fn find_candidates(app: &AppHandle, game: &Game) -> Vec<MatchCandidate> {
@@ -840,6 +1289,8 @@ async fn find_candidates(app: &AppHandle, game: &Game) -> Vec<MatchCandidate> {
                     source: "SteamGridDB",
                     sgdb_id: Some(id),
                     steam_app_id: Some(steam_app_id),
+                    gog_id: None,
+                    wiki_page_id: None,
                     score: 2000,
                 });
             }
@@ -858,6 +1309,8 @@ async fn find_candidates(app: &AppHandle, game: &Game) -> Vec<MatchCandidate> {
                     source: "SteamGridDB",
                     sgdb_id: Some(result.id),
                     steam_app_id: result.steam_app_id,
+                    gog_id: None,
+                    wiki_page_id: None,
                     score: score + 40,
                 });
             }
@@ -880,12 +1333,55 @@ async fn find_candidates(app: &AppHandle, game: &Game) -> Vec<MatchCandidate> {
                 source: "Steam",
                 sgdb_id: None,
                 steam_app_id: Some(steam_app_id),
+                gog_id: None,
+                wiki_page_id: None,
                 score,
             });
         }
     }
 
-    candidates.sort_by(|left, right| right.score.cmp(&left.score));
+    for term in terms.iter().take(2) {
+        let Ok(results) = gog_store_search(term).await else {
+            continue;
+        };
+        for product in results {
+            if !seen.insert(format!("gog:{}", product.id)) {
+                continue;
+            }
+            let score = score_title(term, &product.title, false, false) + 15;
+            candidates.push(MatchCandidate {
+                name: product.title.clone(),
+                source: "GOG",
+                sgdb_id: None,
+                steam_app_id: None,
+                gog_id: Some(format!("{}|{}", product.id, product.slug)),
+                wiki_page_id: None,
+                score,
+            });
+        }
+    }
+
+    if let Some(term) = terms.first() {
+        if let Ok(results) = wikipedia_search(term).await {
+            for product in results {
+                if !seen.insert(format!("wiki:{}", product.page_id)) {
+                    continue;
+                }
+                let score = score_title(term, &product.title, false, false) + 5;
+                candidates.push(MatchCandidate {
+                    name: product.title,
+                    source: "Wikipedia",
+                    sgdb_id: None,
+                    steam_app_id: None,
+                    gog_id: None,
+                    wiki_page_id: Some(product.page_id),
+                    score,
+                });
+            }
+        }
+    }
+
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.score));
     candidates
 }
 
@@ -971,6 +1467,112 @@ async fn fill_from_steam(
     Ok(applied)
 }
 
+async fn remote_image_exists(url: &str) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent("GameSync/1.2")
+        .build()
+    else {
+        return false;
+    };
+    client
+        .head(url)
+        .send()
+        .await
+        .map(|response| response.status().is_success())
+        .unwrap_or(false)
+}
+
+pub async fn source_gallery(
+    app: &AppHandle,
+    source: &str,
+    external_id: &str,
+) -> Result<ArtworkGallery, String> {
+    match source {
+        "SteamGridDB" => {
+            let id = external_id
+                .parse::<u64>()
+                .map_err(|_| "Identificador da SteamGridDB inválido.".to_string())?;
+            gallery(app, id).await
+        }
+        "Steam" => {
+            let app_id = external_id
+                .parse::<u32>()
+                .map_err(|_| "App ID da Steam inválido.".to_string())?;
+            let mut gallery = empty_gallery(&format!("Steam {app_id}"), Some(app_id));
+            let base = format!("{STEAM_CDN}/{app_id}");
+            for (url, kind, width, height) in [
+                (format!("{base}/library_600x900_2x.jpg"), "grid", 600, 900),
+                (format!("{base}/library_600x900.jpg"), "grid", 600, 900),
+                (format!("{base}/library_hero.jpg"), "hero", 1920, 620),
+                (format!("{base}/logo.png"), "logo", 512, 512),
+            ] {
+                if remote_image_exists(&url).await {
+                    let asset = external_asset(&url, kind, width, height);
+                    match kind {
+                        "grid" => gallery.grid.push(asset),
+                        "hero" => gallery.hero.push(asset),
+                        "logo" => gallery.logo.push(asset),
+                        _ => {}
+                    }
+                }
+            }
+            if gallery.grid.is_empty() && gallery.hero.is_empty() && gallery.logo.is_empty() {
+                return Err("A Steam não tem artes públicas para este app.".to_string());
+            }
+            Ok(gallery)
+        }
+        "GOG" => {
+            let (id, slug) = external_id
+                .split_once('|')
+                .ok_or_else(|| "Identificador da GOG inválido.".to_string())?;
+            let product = gog_lookup(id, slug).await?;
+            Ok(gog_gallery(&product))
+        }
+        "Wikipedia" => {
+            let page_id = external_id
+                .parse::<u64>()
+                .map_err(|_| "Página da Wikipedia inválida.".to_string())?;
+            wikipedia_gallery(page_id).await
+        }
+        _ => Err(format!("Fonte de artes desconhecida: {source}")),
+    }
+}
+
+async fn fill_from_source(
+    app: &AppHandle,
+    game: &Game,
+    source: &str,
+    external_id: &str,
+    missing: &[String],
+) -> Result<Vec<String>, String> {
+    let gallery = source_gallery(app, source, external_id).await?;
+    let mut selections = Vec::new();
+    let mut kinds = Vec::new();
+    for kind in missing {
+        let assets = match kind.as_str() {
+            "grid" => &gallery.grid,
+            "hero" => &gallery.hero,
+            "logo" => &gallery.logo,
+            "icon" => &gallery.icon,
+            _ => continue,
+        };
+        if let Some(asset) = assets.first() {
+            selections.push(SelectedArtwork {
+                asset_type: kind.clone(),
+                image_id: asset.id,
+                url: asset.url.clone(),
+            });
+            kinds.push(kind.clone());
+        }
+    }
+    if selections.is_empty() {
+        return Err(format!("{source} não tinha artes para este jogo."));
+    }
+    apply_external_source(app, &game.id, source, selections).await?;
+    Ok(kinds)
+}
+
 async fn fill_from_steamgriddb(
     app: &AppHandle,
     game: &Game,
@@ -1054,6 +1656,18 @@ pub async fn auto_apply(
                     continue;
                 };
                 fill_from_steam(app, game, steam_app_id, &missing).await
+            }
+            "GOG" => {
+                let Some(gog_id) = candidate.gog_id.as_deref() else {
+                    continue;
+                };
+                fill_from_source(app, game, "GOG", gog_id, &missing).await
+            }
+            "Wikipedia" => {
+                let Some(page_id) = candidate.wiki_page_id else {
+                    continue;
+                };
+                fill_from_source(app, game, "Wikipedia", &page_id.to_string(), &missing).await
             }
             _ => continue,
         };
@@ -1185,15 +1799,26 @@ fn valid_image_magic(bytes: &[u8], extension: &str) -> bool {
     }
 }
 
-async fn download_image(url: &str) -> Result<(Vec<u8>, &'static str), String> {
-    let parsed = Url::parse(url).map_err(|_| "URL de imagem inválida.".to_string())?;
+fn is_trusted_image_url(url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
     let trusted_host = parsed.host_str().is_some_and(|host| {
         host.ends_with("steamgriddb.com")
             || host.ends_with("steamstatic.com")
             || host.ends_with("steamcontent.com")
             || host == "steamcdn-a.akamaihd.net"
+            || host.ends_with("gog-statics.com")
+            || host.ends_with("wikimedia.org")
     });
-    if parsed.scheme() != "https" || !trusted_host {
+    parsed.scheme() == "https" && trusted_host
+}
+
+async fn download_image(url: &str) -> Result<(Vec<u8>, &'static str), String> {
+    if Url::parse(url).is_err() {
+        return Err("URL de imagem inválida.".to_string());
+    }
+    if !is_trusted_image_url(url) {
         return Err("A fonte retornou uma URL de imagem não confiável.".to_string());
     }
     let client = reqwest::Client::builder()
@@ -1262,6 +1887,61 @@ async fn store_asset(
     fs::rename(&temporary, &path)
         .map_err(|error| format!("Não foi possível concluir a gravação da imagem: {error}"))?;
     Ok(path.display().to_string())
+}
+
+pub async fn apply_external_source(
+    app: &AppHandle,
+    game_id: &str,
+    source: &str,
+    selections: Vec<SelectedArtwork>,
+) -> Result<AppliedArtwork, String> {
+    if game_id.trim().is_empty() || selections.is_empty() {
+        return Err("Escolha pelo menos uma arte para aplicar.".to_string());
+    }
+    if !matches!(source, "Steam" | "GOG" | "Wikipedia") {
+        return Err("Fonte de artes inválida.".to_string());
+    }
+    let mut config = config::load(app)?;
+    let mut artwork = config
+        .metadata
+        .custom_artwork
+        .get(game_id)
+        .cloned()
+        .unwrap_or_default();
+    artwork.sgdb_game_id = None;
+    artwork.source = Some(source.to_string());
+    for selection in selections {
+        let path = store_asset(
+            app,
+            game_id,
+            &selection.asset_type,
+            selection.image_id,
+            &selection.url,
+        )
+        .await?;
+        match selection.asset_type.as_str() {
+            "grid" => artwork.grid = Some(path),
+            "hero" => artwork.hero = Some(path),
+            "logo" => artwork.logo = Some(path),
+            "icon" => artwork.icon = Some(path),
+            _ => {}
+        }
+        artwork
+            .selected
+            .insert(selection.asset_type, selection.image_id.to_string());
+    }
+    artwork.updated_at =
+        Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    config
+        .metadata
+        .custom_artwork
+        .insert(game_id.to_string(), artwork.clone());
+    config::save(app, &config)?;
+    log::info!("Artes de {source} aplicadas ao jogo {game_id}.");
+    Ok(AppliedArtwork {
+        sgdb_game_id: 0,
+        artwork,
+    })
 }
 
 pub async fn apply_selected(
@@ -1439,6 +2119,31 @@ mod tests {
     }
 
     #[test]
+    fn gog_rejects_unrelated_single_word_products() {
+        assert!(gog_title_matches("Celeste", "Celeste"));
+        assert!(gog_title_matches("Celeste", "Celeste: Deluxe Edition"));
+        assert!(!gog_title_matches("Celeste", "Celeste Blue Wizard Luna"));
+        assert!(gog_title_matches(
+            "Cyberpunk 2077",
+            "Cyberpunk 2077: Ultimate Edition"
+        ));
+        assert!(!gog_title_matches("Hades", "Hades II"));
+    }
+
+    #[test]
+    fn gog_queries_fall_back_to_the_distinctive_word() {
+        assert_eq!(
+            gog_queries("Cyberpunk 2077"),
+            vec!["Cyberpunk 2077", "Cyberpunk"]
+        );
+        assert_eq!(
+            gog_queries("The Witcher 3"),
+            vec!["The Witcher 3", "Witcher"]
+        );
+        assert_eq!(gog_queries("Celeste"), vec!["Celeste"]);
+    }
+
+    #[test]
     fn intelligent_queries_recover_names_from_executables() {
         assert_eq!(executable_title("GTA5.exe"), "GTA 5");
         assert_eq!(executable_title("eFootball.exe"), "e Football");
@@ -1456,7 +2161,18 @@ mod tests {
         assert!(sanitize_component("../abc")
             .chars()
             .all(|item| item.is_ascii_alphanumeric()));
-        let parsed = Url::parse("https://evil.example/cover.png").unwrap();
-        assert!(!parsed.host_str().unwrap().ends_with("steamgriddb.com"));
+        assert!(!is_trusted_image_url("https://evil.example/cover.png"));
+        assert!(!is_trusted_image_url(
+            "http://images.gog-statics.com/cover.png"
+        ));
+        assert!(is_trusted_image_url(
+            "https://images.gog-statics.com/cover.jpg"
+        ));
+        assert!(is_trusted_image_url(
+            "https://upload.wikimedia.org/wikipedia/en/cover.jpg"
+        ));
+        assert!(is_trusted_image_url(
+            "https://cdn.cloudflare.steamstatic.com/steam/apps/1/header.jpg"
+        ));
     }
 }

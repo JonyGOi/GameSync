@@ -94,7 +94,10 @@ pub fn locate_binary(app: &AppHandle, config: &CloudConfig) -> Option<PathBuf> {
     } else {
         "rclone"
     };
-    let output = Command::new(name).arg("version").output().ok()?;
+    let mut probe = Command::new(name);
+    probe.arg("version");
+    hide_console_window(&mut probe);
+    let output = probe.output().ok()?;
     if output.status.success() {
         return Some(PathBuf::from(name));
     }
@@ -150,19 +153,18 @@ fn game_remote(config: &CloudConfig, game: &Game) -> Result<String, String> {
 pub const GOOGLE_DRIVE_REMOTE: &str = "gamesync-drive";
 
 fn open_browser(url: &str) {
-    #[cfg(windows)]
-    {
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = Command::new("open").arg(url).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = Command::new("xdg-open").arg(url).spawn();
-    }
+    let _ = tauri_plugin_opener::open_url(url, None::<&str>);
 }
+
+#[cfg(windows)]
+fn hide_console_window(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console_window(_command: &mut Command) {}
 
 fn extract_oauth_token(output: &str) -> Result<serde_json::Value, String> {
     let start = output
@@ -230,15 +232,16 @@ pub fn authorize_google_drive(
         "O rclone não foi encontrado. Instale o rclone ou use a versão portátil do GameSync."
             .to_string()
     })?;
-    let mut child = Command::new(&binary)
+    let mut command = Command::new(&binary);
+    command
         .args(["authorize", "drive", "--auth-no-open-browser"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            format!("Não foi possível iniciar a conexão com o Google Drive: {error}")
-        })?;
+        .stderr(std::process::Stdio::piped());
+    hide_console_window(&mut command);
+    let mut child = command.spawn().map_err(|error| {
+        format!("Não foi possível iniciar a conexão com o Google Drive: {error}")
+    })?;
     let mut stdout = child
         .stdout
         .take()
@@ -304,10 +307,18 @@ pub fn authorize_google_drive(
     let stdout = stdout_reader.join().unwrap_or_default();
     let stderr = stderr_reader.join().unwrap_or_default();
     if !status.success() {
-        return Err(format!(
-            "O Google Drive não autorizou a conexão. {}",
-            stderr.trim()
-        ));
+        let detail = format!("{stderr}\n{stdout}");
+        if detail.contains("rate_limit_exceeded") {
+            return Err(
+                "O Google bloqueou temporariamente o login automático (erro 403: rate_limit_exceeded). \
+                 Esse limite é do aplicativo público usado pelo rclone, não da sua conta. \
+                 Aguarde algumas horas e tente de novo. Em Avançado, você também pode usar uma \
+                 configuração própria do rclone se já tiver uma."
+                    .to_string(),
+            );
+        }
+        let detail: String = stderr.trim().chars().take(700).collect();
+        return Err(format!("O Google Drive não autorizou a conexão. {detail}"));
     }
     extract_oauth_token(&stdout)
 }
@@ -328,6 +339,7 @@ fn run(app: &AppHandle, config: &CloudConfig, arguments: &[String]) -> Result<St
     })?;
     let mut command = Command::new(&binary);
     command.args(arguments);
+    hide_console_window(&mut command);
     let mut temporary_config: Option<PathBuf> = None;
     if let Some(path) = config
         .remote_config_path
@@ -419,8 +431,10 @@ pub fn status(app: &AppHandle, config: &CloudConfig, game: Option<&Game>) -> Clo
             conflict: false,
         };
     };
-    let version = Command::new(&binary)
-        .arg("version")
+    let mut version_command = Command::new(&binary);
+    version_command.arg("version");
+    hide_console_window(&mut version_command);
+    let version = version_command
         .output()
         .ok()
         .filter(|output| output.status.success())

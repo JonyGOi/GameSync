@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
   ArrowRight,
@@ -9,6 +10,7 @@ import {
   Folder,
   FolderPlus,
   Gamepad2,
+  Images,
   Layers3,
   LoaderCircle,
   RefreshCw,
@@ -32,6 +34,7 @@ import { FolderScanDialog } from "./components/FolderScanDialog";
 import { Onboarding } from "./components/Onboarding";
 import {
   addGamesToSteam,
+  autoApplyAllCovers,
   autoApplyArtwork,
   addManualFolders,
   clearGameArtwork,
@@ -63,6 +66,12 @@ import {
 
 type SortMode = "name" | "launcher" | "recent";
 type ToastKind = "success" | "error" | "info";
+
+interface ArtworkProgress {
+  current: number;
+  total: number;
+  game: string;
+}
 
 interface ToastMessage {
   id: number;
@@ -112,8 +121,27 @@ export default function App() {
   const [archiveImportPath, setArchiveImportPath] = useState<string | null>(null);
   const [folderScanOpen, setFolderScanOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [settingsFocus, setSettingsFocus] = useState(0);
+  const [bulkArtworkBusy, setBulkArtworkBusy] = useState(false);
+  const [artworkProgress, setArtworkProgress] = useState<ArtworkProgress | null>(null);
   useEffect(() => {
     void loadLibrary(true);
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listen<ArtworkProgress>("artwork-bulk-progress", (event) => {
+      setArtworkProgress(event.payload);
+    }).then((stop) => {
+      if (active) unlisten = stop;
+      else stop();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -252,6 +280,37 @@ export default function App() {
     } finally {
       setIntegrationBusy(false);
     }
+  }
+
+
+  async function downloadAllCovers() {
+    setBulkArtworkBusy(true);
+    setArtworkProgress({ current: 0, total: 0, game: "Preparando a biblioteca" });
+    try {
+      const result = await autoApplyAllCovers();
+      setReport(result.report);
+      const description =
+        result.total === 0
+          ? `${pluralize(result.skipped, "jogo já estava", "jogos já estavam")} com capa.`
+          : `${pluralize(result.downloaded, "capa baixada", "capas baixadas")} de ${pluralize(result.total, "jogo sem capa", "jogos sem capa")}.${result.failed > 0 ? ` ${result.failed} não foram encontradas.` : ""}`;
+      pushToast(
+        result.failed > 0 && result.downloaded === 0 ? "info" : "success",
+        "Capas automáticas concluídas",
+        result.errors.length > 0 ? `${description} ${result.errors[0]}` : description
+      );
+    } catch (reason) {
+      pushToast("error", "Não foi possível baixar todas as capas", errorMessage(reason));
+    } finally {
+      setBulkArtworkBusy(false);
+      setArtworkProgress(null);
+    }
+  }
+
+  function openCloudSettings() {
+    setSavesGame(null);
+    setSelectedGame(null);
+    setSettingsFocus((current) => current + 1);
+    setPage("settings");
   }
 
   async function removeFromSteam(game: Game) {
@@ -443,7 +502,7 @@ export default function App() {
         onNavigate={navigate}
         gameCount={games.length}
         onBackupZip={() => void openArchiveImport()}
-        onCloud={() => navigate("settings")}
+        onCloud={openCloudSettings}
       />
 
       <main className="app-main">
@@ -599,6 +658,23 @@ export default function App() {
                     <option value="recent">Nome Z–A</option>
                   </select>
                 </div>
+                <button
+                  type="button"
+                  className="button button--secondary button--small library-bulk"
+                  onClick={() => void downloadAllCovers()}
+                  disabled={bulkArtworkBusy || loading}
+                  title="Busca capas na SteamGridDB, Steam, GOG e Wikipedia"
+                >
+                  {bulkArtworkBusy ? <LoaderCircle size={15} className="spin" /> : <Images size={15} />}
+                  {bulkArtworkBusy ? "Baixando capas…" : "Baixar todas as capas"}
+                </button>
+                {bulkArtworkBusy && artworkProgress && (
+                  <span className="library-bulk-progress" role="status">
+                    {artworkProgress.total > 0
+                      ? `${artworkProgress.current}/${artworkProgress.total} · ${artworkProgress.game}`
+                      : artworkProgress.game}
+                  </span>
+                )}
               </div>
 
               {presentLaunchers.length > 0 && (
@@ -768,7 +844,7 @@ export default function App() {
             busy={integrationBusy}
             onRefresh={() => navigate("steam")}
             onRemoveAll={() => void handleRemoveAllShortcuts()}
-            onOpenSettings={() => setPage("settings")}
+            onOpenSettings={openCloudSettings}
           />
         ) : (
           <SettingsPage
@@ -782,6 +858,7 @@ export default function App() {
             onConfig={(next) => setConfig(next)}
             onLibraryRefresh={refreshLibrary}
             onShowOnboarding={() => setOnboardingOpen(true)}
+            focusCloud={settingsFocus}
             onNotify={pushToast}
           />
         )}

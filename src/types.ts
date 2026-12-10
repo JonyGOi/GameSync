@@ -168,6 +168,15 @@ export interface ArtworkAsset {
   language: string;
 }
 
+export interface ArtworkSourceMatch {
+  source: "SteamGridDB" | "Steam" | "GOG" | "Wikipedia";
+  externalId: string;
+  name: string;
+  subtitle: string | null;
+  thumb: string | null;
+  verified: boolean;
+}
+
 export interface ArtworkGallery {
   sgdbGameId: number;
   gameName: string;
@@ -187,6 +196,15 @@ export interface ArtworkSelection {
 export interface AppliedArtwork {
   sgdbGameId: number;
   artwork: GameArtwork;
+}
+
+export interface BulkArtworkReport {
+  total: number;
+  downloaded: number;
+  skipped: number;
+  failed: number;
+  errors: string[];
+  report: ScanReport;
 }
 
 export interface AutoArtworkReport {

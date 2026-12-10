@@ -10,7 +10,9 @@ import type {
   ArtworkGallery,
   ArtworkKind,
   ArtworkSelection,
+  ArtworkSourceMatch,
   AutoArtworkReport,
+  BulkArtworkReport,
   CloudConfig,
   CloudCredentialsStatus,
   CloudStatus,
@@ -387,6 +389,98 @@ export async function autoApplyArtwork(gameId: string): Promise<AutoArtworkRepor
     };
   }
   return invoke<AutoArtworkReport>("auto_apply_artwork", { gameId });
+}
+
+
+export async function searchArtworkSources(query: string): Promise<ArtworkSourceMatch[]> {
+  if (!isTauri) {
+    await delay(320);
+    const normalized = query.toLocaleLowerCase("pt-BR");
+    const games = DEMO_SEARCH.filter((game) => game.name.toLocaleLowerCase("pt-BR").includes(normalized));
+    const matches: ArtworkSourceMatch[] = games.map((game) => ({
+      source: "Steam",
+      externalId: String(game.steamAppId ?? game.id),
+      name: game.name,
+      subtitle: `Steam · App ${game.steamAppId ?? game.id}`,
+      thumb: `https://cdn.cloudflare.steamstatic.com/steam/apps/${game.steamAppId ?? game.id}/header.jpg`,
+      verified: true
+    }));
+    if (games.some((game) => game.name.toLocaleLowerCase("pt-BR").includes("celeste"))) {
+      matches.push({
+        source: "GOG",
+        externalId: "1495134324|celeste",
+        name: "Celeste",
+        subtitle: "GOG",
+        thumb: DEMO_IMAGES[0],
+        verified: false
+      });
+    }
+    return matches;
+  }
+  return invoke<ArtworkSourceMatch[]>("search_artwork_sources", { query });
+}
+
+export async function artworkSourceGallery(source: string, externalId: string): Promise<ArtworkGallery> {
+  if (!isTauri) {
+    await delay(360);
+    return {
+      sgdbGameId: 0,
+      gameName: source,
+      steamAppId: null,
+      grid: Array.from({ length: 4 }, (_, index) => demoAsset(7000 + index, "grid", index)),
+      hero: Array.from({ length: 2 }, (_, index) => demoAsset(8000 + index, "hero", index)),
+      logo: Array.from({ length: 2 }, (_, index) => demoAsset(9000 + index, "logo", index)),
+      icon: []
+    };
+  }
+  return invoke<ArtworkGallery>("artwork_source_gallery", { source, externalId });
+}
+
+export async function applyExternalArtwork(
+  gameId: string,
+  source: string,
+  selections: ArtworkSelection[]
+): Promise<AppliedArtwork> {
+  if (!isTauri) {
+    await delay(450);
+    const game = DEMO_GAMES.find((item) => item.id === gameId);
+    const grid = selections.find((item) => item.assetType === "grid");
+    if (game && grid) game.coverUrl = grid.url;
+    return {
+      sgdbGameId: 0,
+      artwork: {
+        sgdbGameId: null,
+        grid: grid?.url ?? game?.localCover ?? null,
+        hero: selections.find((item) => item.assetType === "hero")?.url ?? game?.localHero ?? null,
+        logo: selections.find((item) => item.assetType === "logo")?.url ?? game?.localLogo ?? null,
+        icon: selections.find((item) => item.assetType === "icon")?.url ?? game?.localIcon ?? null,
+        selected: Object.fromEntries(selections.map((item) => [item.assetType, String(item.imageId)])),
+        source,
+        updatedAt: new Date().toISOString()
+      }
+    };
+  }
+  return invoke<AppliedArtwork>("apply_external_artwork", { gameId, source, selections });
+}
+
+export async function autoApplyAllCovers(): Promise<BulkArtworkReport> {
+  if (!isTauri) {
+    await delay(1200);
+    const missing = DEMO_GAMES.filter((game) => !game.localCover);
+    missing.forEach((game, index) => {
+      game.localCover = DEMO_IMAGES[index % DEMO_IMAGES.length];
+      if (!game.localHero) game.localHero = game.localCover;
+    });
+    return {
+      total: missing.length,
+      downloaded: missing.length,
+      skipped: DEMO_GAMES.length - missing.length,
+      failed: 0,
+      errors: [],
+      report: demoReport()
+    };
+  }
+  return invoke<BulkArtworkReport>("auto_apply_all_artwork");
 }
 
 export async function completeOnboarding(): Promise<AppConfig> {
