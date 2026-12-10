@@ -4,6 +4,7 @@ export type LauncherId =
   | "gog"
   | "ea"
   | "ubisoft"
+  | "rockstar"
   | "xbox"
   | "battlenet"
   | "heroic"
@@ -73,6 +74,7 @@ export interface GameArtwork {
   logo: string | null;
   icon: string | null;
   selected: Record<string, string>;
+  source: string | null;
   updatedAt: string | null;
 }
 
@@ -131,6 +133,7 @@ export interface AppConfig {
   saves: SavesConfig;
   cloud: CloudConfig;
   archive: ArchiveConfig;
+  onboardingCompleted: boolean;
 }
 
 export interface SteamGridDbStatus {
@@ -186,6 +189,16 @@ export interface AppliedArtwork {
   artwork: GameArtwork;
 }
 
+export interface AutoArtworkReport {
+  gameId: string;
+  source: string;
+  matchName: string;
+  steamAppId: number | null;
+  sgdbGameId: number | null;
+  applied: ArtworkKind[];
+  artwork: GameArtwork;
+}
+
 export interface SteamStatus {
   steamFound: boolean;
   steamPath: string | null;
@@ -210,6 +223,8 @@ export interface SteamWriteResult {
   shortcutsPath: string;
   backupPath: string | null;
   artworkCopied: string[];
+  artworkDownloaded: number;
+  artworkMatches: string[];
   compatibilityBackup: string | null;
 }
 
@@ -232,6 +247,7 @@ export const LAUNCHERS: LauncherInfo[] = [
   { id: "gog", label: "GOG", short: "GOG", color: "#c39bff" },
   { id: "ea", label: "EA App", short: "EA", color: "#ff8a72" },
   { id: "ubisoft", label: "Ubisoft Connect", short: "UB", color: "#78b7ff" },
+  { id: "rockstar", label: "Rockstar Games", short: "RS", color: "#ffb45e" },
   { id: "xbox", label: "Xbox / Game Pass", short: "XB", color: "#8ee66f" },
   { id: "battlenet", label: "Battle.net", short: "BN", color: "#6ec9ff" },
   { id: "heroic", label: "Heroic", short: "HR", color: "#ffce70" },
@@ -264,7 +280,7 @@ export function emptyArtworkFilters(): ArtworkFilters {
 
 export function defaultConfig(): AppConfig {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     manualFolders: [],
     metadata: {
       autoApplyBest: false,
@@ -293,7 +309,8 @@ export function defaultConfig(): AppConfig {
       keepVersions: 5,
       autoSync: false
     },
-    archive: { backupDirectory: null }
+    archive: { backupDirectory: null },
+    onboardingCompleted: false
   };
 }
 

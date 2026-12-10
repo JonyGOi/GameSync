@@ -29,8 +29,10 @@ import { SteamPage } from "./components/SteamPage";
 import { SaveManager } from "./components/SaveManager";
 import { ArchiveExportDialog, ArchiveImportDialog } from "./components/ArchiveDialog";
 import { FolderScanDialog } from "./components/FolderScanDialog";
+import { Onboarding } from "./components/Onboarding";
 import {
   addGamesToSteam,
+  autoApplyArtwork,
   addManualFolders,
   clearGameArtwork,
   getConfig,
@@ -109,6 +111,7 @@ export default function App() {
   const [archiveExportOpen, setArchiveExportOpen] = useState(false);
   const [archiveImportPath, setArchiveImportPath] = useState<string | null>(null);
   const [folderScanOpen, setFolderScanOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   useEffect(() => {
     void loadLibrary(true);
   }, []);
@@ -127,7 +130,9 @@ export default function App() {
       const nextReport = await scanGames();
       setReport(nextReport);
       try {
-        setConfig(await getConfig());
+        const nextConfig = await getConfig();
+        setConfig(nextConfig);
+        if (!nextConfig.onboardingCompleted) setOnboardingOpen(true);
       } catch {
         setConfig(null);
       }
@@ -213,15 +218,37 @@ export default function App() {
       const result = await addGamesToSteam([game.id]);
       setShortcuts(await listSteamShortcuts());
       setSteamStatus(await steamShortcutStatus());
+      await refreshLibrary();
       pushToast(
         "success",
         "Atalho criado na Steam",
         result.skipped > 0
           ? "O executável não foi localizado, então o atalho foi ignorado."
-          : `${game.name} já pode ser aberto pela Steam${result.backupPath ? " · backup criado" : ""}.`
+          : result.artworkDownloaded > 0
+            ? `${game.name} já pode ser aberto pela Steam com capa, hero, logo e ícone aplicados na grade.`
+            : `${game.name} já pode ser aberto pela Steam${result.backupPath ? " · backup criado" : ""}.`
       );
     } catch (reason) {
       pushToast("error", "Não foi possível criar o atalho", errorMessage(reason));
+    } finally {
+      setIntegrationBusy(false);
+    }
+  }
+
+  async function downloadArtwork(game: Game) {
+    setIntegrationBusy(true);
+    try {
+      const report = await autoApplyArtwork(game.id);
+      await refreshLibrary();
+      pushToast(
+        "success",
+        report.applied.length > 0 ? "Artes baixadas" : "Arte já estava completa",
+        report.applied.length > 0
+          ? `${game.name}: ${report.applied.join(", ")} · fonte ${report.source} (${report.matchName}).`
+          : `${game.name} já está com as artes disponíveis aplicadas na Steam.`
+      );
+    } catch (reason) {
+      pushToast("error", "Não foi possível baixar as artes", errorMessage(reason));
     } finally {
       setIntegrationBusy(false);
     }
@@ -729,7 +756,7 @@ export default function App() {
               )}
 
               <footer className="library-footer">
-                <span><Sparkles size={14} /> GameSync · v1.0</span>
+                <span><Sparkles size={14} /> GameSync · v1.2</span>
                 <span>Escritas na Steam sempre com confirmação e backup</span>
               </footer>
             </section>
@@ -754,6 +781,7 @@ export default function App() {
             onGridStatus={setGridStatus}
             onConfig={(next) => setConfig(next)}
             onLibraryRefresh={refreshLibrary}
+            onShowOnboarding={() => setOnboardingOpen(true)}
             onNotify={pushToast}
           />
         )}
@@ -764,6 +792,7 @@ export default function App() {
         onClose={() => setSelectedGame(null)}
         steamOwned={selectedGame ? steamOwnedIds.has(selectedGame.id) : false}
         onPickArtwork={(game) => setArtworkGame(game)}
+        onDownloadArtwork={(game) => void downloadArtwork(game)}
         onAddToSteam={(game) => void addToSteam(game)}
         onRemoveFromSteam={(game) => void removeFromSteam(game)}
         onClearArtwork={(game) => void clearArtwork(game)}
@@ -818,6 +847,16 @@ export default function App() {
       )}
 
       <WarningsDialog open={warningsOpen} warnings={warnings} onClose={() => setWarningsOpen(false)} />
+
+      {onboardingOpen && (
+        <Onboarding
+          onDone={(next) => {
+            setConfig(next);
+            setOnboardingOpen(false);
+          }}
+          onNotify={pushToast}
+        />
+      )}
 
       {toast && (
         <div className={`toast toast--${toast.kind}`} role="status" key={toast.id}>

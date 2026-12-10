@@ -147,6 +147,180 @@ fn game_remote(config: &CloudConfig, game: &Game) -> Result<String, String> {
     ))
 }
 
+pub const GOOGLE_DRIVE_REMOTE: &str = "gamesync-drive";
+
+fn open_browser(url: &str) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+fn extract_oauth_token(output: &str) -> Result<serde_json::Value, String> {
+    let start = output
+        .find('{')
+        .ok_or_else(|| "O rclone não retornou o token de autorização.".to_string())?;
+    let end = output
+        .rfind('}')
+        .ok_or_else(|| "Token de autorização incompleto.".to_string())?;
+    let token: serde_json::Value = serde_json::from_str(&output[start..=end]).map_err(|error| {
+        format!("Não foi possível interpretar o token do Google Drive: {error}")
+    })?;
+    if token.get("access_token").is_none() && token.get("refresh_token").is_none() {
+        return Err("O Google não devolveu um token válido.".to_string());
+    }
+    Ok(token)
+}
+
+fn upsert_remote(existing: &str, block: &str) -> String {
+    let header = format!("[{GOOGLE_DRIVE_REMOTE}]");
+    let mut output = Vec::new();
+    let mut inside = false;
+    let mut replaced = false;
+    for line in existing.lines() {
+        if line.trim().starts_with('[') {
+            if inside {
+                inside = false;
+            }
+            if line.trim() == header {
+                if !replaced {
+                    output.push(block.trim_end().to_string());
+                    replaced = true;
+                }
+                inside = true;
+                continue;
+            }
+        }
+        if !inside {
+            output.push(line.to_string());
+        }
+    }
+    if !replaced {
+        if !output.is_empty() && !output.last().is_some_and(|line| line.is_empty()) {
+            output.push(String::new());
+        }
+        output.push(block.trim_end().to_string());
+    }
+    format!("{}\n", output.join("\n").trim_end())
+}
+
+pub fn authorize_google_drive(
+    app: &AppHandle,
+    config: &CloudConfig,
+) -> Result<serde_json::Value, String> {
+    if config
+        .remote_config_path
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return Err(
+            "Remova o caminho de configuração personalizada do rclone para usar a conexão automática."
+                .to_string(),
+        );
+    }
+    let binary = locate_binary(app, config).ok_or_else(|| {
+        "O rclone não foi encontrado. Instale o rclone ou use a versão portátil do GameSync."
+            .to_string()
+    })?;
+    let mut child = Command::new(&binary)
+        .args(["authorize", "drive", "--auth-no-open-browser"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            format!("Não foi possível iniciar a conexão com o Google Drive: {error}")
+        })?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Não foi possível ler a autorização do rclone.".to_string())?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Não foi possível acompanhar a autorização do rclone.".to_string())?;
+    let stdout_reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut output = String::new();
+        let _ = stdout.read_to_string(&mut output);
+        output
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Read};
+        let mut reader = BufReader::new(&mut stderr);
+        let mut captured = String::new();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if let Some(url) = line
+                        .split_whitespace()
+                        .find(|part| part.starts_with("http://127.0.0.1:53682/auth"))
+                    {
+                        open_browser(url.trim());
+                    }
+                    captured.push_str(&line);
+                }
+            }
+        }
+        let mut rest = String::new();
+        let _ = reader.read_to_string(&mut rest);
+        captured.push_str(&rest);
+        captured
+    });
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() > std::time::Duration::from_secs(300) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(
+                    "A autorização do Google Drive expirou. Tente conectar novamente.".to_string(),
+                );
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(200)),
+            Err(error) => {
+                let _ = child.kill();
+                return Err(format!(
+                    "Falha ao acompanhar a autorização do Google: {error}"
+                ));
+            }
+        }
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("Falha ao concluir a autorização do Google: {error}"))?;
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    if !status.success() {
+        return Err(format!(
+            "O Google Drive não autorizou a conexão. {}",
+            stderr.trim()
+        ));
+    }
+    extract_oauth_token(&stdout)
+}
+
+pub fn save_google_drive_token(token: &serde_json::Value) -> Result<(), String> {
+    let block = format!(
+        "[{GOOGLE_DRIVE_REMOTE}]\ntype = drive\nscope = drive\ntoken = {}\n",
+        token
+    );
+    let existing = crate::security::cloud_credentials()?.unwrap_or_default();
+    crate::security::set_cloud_credentials(&upsert_remote(&existing, &block))
+}
+
 fn run(app: &AppHandle, config: &CloudConfig, arguments: &[String]) -> Result<String, String> {
     let binary = locate_binary(app, config).ok_or_else(|| {
         "O rclone não foi encontrado. Instale o rclone ou informe o caminho nas configurações."
@@ -456,5 +630,25 @@ mod tests {
     fn slug_is_filesystem_safe() {
         assert_eq!(slug("Baldur's Gate 3"), "Baldurs-Gate-3");
         assert_eq!(slug("../../"), "game");
+    }
+
+    #[test]
+    fn extracts_google_token_from_rclone_output() {
+        let output = "Paste the following into your remote machine --->\n{\"access_token\":\"a\",\"refresh_token\":\"r\",\"expiry\":\"2030-01-01T00:00:00Z\"}\n<---End paste";
+        let token = extract_oauth_token(output).unwrap();
+        assert_eq!(token["refresh_token"], "r");
+    }
+
+    #[test]
+    fn google_remote_replaces_only_gamesync_section() {
+        let existing =
+            "[outro]\ntype = s3\n\n[gamesync-drive]\ntype = drive\ntoken = {\"old\":true}\n";
+        let merged = upsert_remote(
+            existing,
+            "[gamesync-drive]\ntype = drive\ntoken = {\"new\":true}",
+        );
+        assert!(merged.contains("[outro]\ntype = s3"));
+        assert!(merged.contains("\"new\":true"));
+        assert!(!merged.contains("\"old\":true"));
     }
 }

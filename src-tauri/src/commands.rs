@@ -30,6 +30,14 @@ pub fn get_config(app: AppHandle) -> Result<AppConfig, String> {
 }
 
 #[tauri::command]
+pub fn complete_onboarding(app: AppHandle) -> Result<AppConfig, String> {
+    let mut config = config::load(&app)?;
+    config.onboarding_completed = true;
+    config::save(&app, &config)?;
+    Ok(config)
+}
+
+#[tauri::command]
 pub fn add_manual_folders(app: AppHandle, paths: Vec<String>) -> Result<ScanReport, String> {
     if paths.is_empty() {
         return Err("Nenhuma pasta foi selecionada.".to_string());
@@ -126,6 +134,17 @@ pub async fn steamgriddb_assets(
     crate::metadata::gallery_filtered(&app, sgdb_game_id, query).await
 }
 
+fn sync_steam_artwork(app: &AppHandle, game_id: &str) {
+    let Ok(config) = config::load(app) else {
+        return;
+    };
+    match crate::steam_shortcuts::sync_artwork_for_game(&config, game_id) {
+        Ok(0) => {}
+        Ok(count) => log::info!("{count} arquivos de arte sincronizados com a Steam"),
+        Err(error) => log::debug!("Arte não sincronizada com a Steam: {error}"),
+    }
+}
+
 #[tauri::command]
 pub async fn apply_steamgriddb_artwork(
     app: AppHandle,
@@ -133,7 +152,9 @@ pub async fn apply_steamgriddb_artwork(
     sgdb_game_id: u64,
     selections: Vec<crate::metadata::SelectedArtwork>,
 ) -> Result<crate::metadata::AppliedArtwork, String> {
-    crate::metadata::apply_selected(&app, &game_id, sgdb_game_id, selections).await
+    let applied = crate::metadata::apply_selected(&app, &game_id, sgdb_game_id, selections).await?;
+    sync_steam_artwork(&app, &game_id);
+    Ok(applied)
 }
 
 #[tauri::command]
@@ -142,7 +163,20 @@ pub async fn apply_best_steamgriddb_artwork(
     game_id: String,
     sgdb_game_id: u64,
 ) -> Result<crate::metadata::AppliedArtwork, String> {
-    crate::metadata::apply_best(&app, &game_id, sgdb_game_id).await
+    let applied = crate::metadata::apply_best(&app, &game_id, sgdb_game_id).await?;
+    sync_steam_artwork(&app, &game_id);
+    Ok(applied)
+}
+
+#[tauri::command]
+pub async fn auto_apply_artwork(
+    app: AppHandle,
+    game_id: String,
+) -> Result<crate::metadata::AutoArtworkReport, String> {
+    let game = game_by_id(&app, &game_id)?;
+    let report = crate::metadata::auto_apply(&app, &game, false).await?;
+    sync_steam_artwork(&app, &game_id);
+    Ok(report)
 }
 
 #[tauri::command]
@@ -151,6 +185,9 @@ pub fn clear_game_artwork(
     game_id: String,
 ) -> Result<crate::games::ScanReport, String> {
     crate::metadata::clear_artwork(&app, &game_id)?;
+    if let Ok(config) = config::load(&app) {
+        let _ = crate::steam_shortcuts::remove_artwork_for_game(&config, &game_id);
+    }
     rescan_with_artwork(&app)
 }
 
@@ -199,13 +236,43 @@ fn selected_games(app: &AppHandle, game_ids: &[String]) -> Result<Vec<crate::gam
 }
 
 #[tauri::command]
-pub fn add_games_to_steam(
+pub async fn add_games_to_steam(
     app: AppHandle,
     game_ids: Vec<String>,
 ) -> Result<crate::steam_shortcuts::SteamWriteResult, String> {
     let config = config::load(&app)?;
     let games = selected_games(&app, &game_ids)?;
-    crate::steam_shortcuts::add_games(&config, &games)
+    let mut downloaded = 0;
+    let mut matches = Vec::new();
+    for game in &games {
+        let missing_grid = config
+            .metadata
+            .custom_artwork
+            .get(&game.id)
+            .map_or(true, |artwork| {
+                artwork.grid.is_none()
+                    || artwork.hero.is_none()
+                    || artwork.logo.is_none()
+                    || artwork.icon.is_none()
+            });
+        if !missing_grid {
+            continue;
+        }
+        match crate::metadata::auto_apply(&app, game, false).await {
+            Ok(report) => {
+                if !report.applied.is_empty() {
+                    downloaded += 1;
+                    matches.push(format!("{} ({})", game.name, report.source));
+                }
+            }
+            Err(error) => log::info!("Sem arte automática para {}: {error}", game.name),
+        }
+    }
+    let config = config::load(&app)?;
+    let mut result = crate::steam_shortcuts::add_games(&config, &games)?;
+    result.artwork_downloaded = downloaded;
+    result.artwork_matches = matches;
+    Ok(result)
 }
 
 #[tauri::command]
@@ -306,14 +373,22 @@ pub fn create_save_snapshot(
 ) -> Result<crate::saves::SaveVersion, String> {
     let config = config::load(&app)?;
     let game = game_by_id(&app, &game_id)?;
-    crate::saves::create_snapshot(
+    let version = crate::saves::create_snapshot(
         &app,
         &game,
         &config,
         &location_ids,
         label.as_deref().unwrap_or("Snapshot manual"),
         "manual",
-    )
+    )?;
+    if config.cloud.enabled && config.cloud.auto_sync && config.cloud.remote.is_some() {
+        if let Err(error) =
+            crate::saves::rclone::upload_version(&app, &config.cloud, &game, &version.id, false)
+        {
+            log::warn!("Snapshot criado, mas o envio automático falhou: {error}");
+        }
+    }
+    Ok(version)
 }
 
 #[tauri::command]
@@ -406,6 +481,28 @@ pub fn save_cloud_settings(
         .remote
         .map(|value| value.trim().trim_end_matches('/').to_string())
         .filter(|value| !value.is_empty());
+    config::save(&app, &config)?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub async fn connect_google_drive(app: AppHandle) -> Result<AppConfig, String> {
+    let current = config::load(&app)?;
+    let cloud = current.cloud.clone();
+    let handle = app.clone();
+    let token = tauri::async_runtime::spawn_blocking(move || {
+        crate::saves::rclone::authorize_google_drive(&handle, &cloud)
+    })
+    .await
+    .map_err(|error| format!("A conexão com o Google Drive foi interrompida: {error}"))??;
+    crate::saves::rclone::save_google_drive_token(&token)?;
+    let mut config = config::load(&app)?;
+    config.cloud.enabled = true;
+    config.cloud.provider = "google-drive".to_string();
+    config.cloud.remote = Some("gamesync-drive:".to_string());
+    if config.cloud.folder.trim().is_empty() {
+        config.cloud.folder = "GameSync".to_string();
+    }
     config::save(&app, &config)?;
     Ok(config)
 }

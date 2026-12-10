@@ -6,6 +6,7 @@ pub mod heroic;
 pub mod itch;
 pub mod legendary;
 pub mod manual;
+pub mod rockstar;
 pub mod steam;
 pub mod ubisoft;
 pub mod xbox;

@@ -35,6 +35,7 @@ import { parseDimensions } from "../lib/format";
 import {
   cloudCredentialsStatus,
   cloudStatus,
+  connectGoogleDrive,
   ludusaviStatus,
   refreshLudusaviManifest,
   removeCloudCredentials,
@@ -65,6 +66,7 @@ interface SettingsPageProps {
   onGridStatus: (status: SteamGridDbStatus) => void;
   onConfig: (config: AppConfig) => void;
   onLibraryRefresh: () => Promise<void>;
+  onShowOnboarding: () => void;
   onNotify: (kind: "success" | "error" | "info", title: string, description?: string) => void;
 }
 
@@ -78,6 +80,7 @@ export function SettingsPage({
   onGridStatus,
   onConfig,
   onLibraryRefresh,
+  onShowOnboarding,
   onNotify
 }: SettingsPageProps) {
   const [key, setKey] = useState("");
@@ -88,6 +91,7 @@ export function SettingsPage({
   const [savingMetadata, setSavingMetadata] = useState(false);
   const [cloudForm, setCloudForm] = useState<CloudConfig | null>(config?.cloud ?? null);
   const [savingCloud, setSavingCloud] = useState(false);
+  const [connectingDrive, setConnectingDrive] = useState(false);
   const [cloudReport, setCloudReport] = useState<CloudStatus | null>(null);
   const [manifest, setManifest] = useState<ManifestStatus | null>(null);
   const [manifestBusy, setManifestBusy] = useState(false);
@@ -129,6 +133,22 @@ export function SettingsPage({
       onNotify("error", "Não foi possível salvar a nuvem", typeof reason === "string" ? reason : undefined);
     } finally {
       setSavingCloud(false);
+    }
+  }
+
+  async function connectDrive() {
+    setConnectingDrive(true);
+    try {
+      const updated = await connectGoogleDrive();
+      onConfig(updated);
+      setCloudForm(updated.cloud);
+      setCredentials(await cloudCredentialsStatus().catch(() => null));
+      setCloudReport(await cloudStatus().catch(() => null));
+      onNotify("success", "Google Drive conectado", "O remote gamesync-drive está pronto para enviar e baixar saves.");
+    } catch (reason) {
+      onNotify("error", "Não foi possível conectar o Google Drive", typeof reason === "string" ? reason : undefined);
+    } finally {
+      setConnectingDrive(false);
     }
   }
 
@@ -501,6 +521,21 @@ export function SettingsPage({
           </div>
           {cloudForm && (
             <div className="settings-form settings-form--compact">
+              <div className="cloud-connect">
+                <div>
+                  <strong>Conectar com login</strong>
+                  <span>O navegador abre a autorização do Google Drive; o token fica no cofre do sistema.</span>
+                </div>
+                <button
+                  type="button"
+                  className="button button--secondary button--small"
+                  onClick={() => void connectDrive()}
+                  disabled={connectingDrive || savingCloud}
+                >
+                  {connectingDrive ? <LoaderCircle size={15} className="spin" /> : <Cloud size={15} />}
+                  {connectingDrive ? "Aguardando autorização…" : "Conectar Google Drive"}
+                </button>
+              </div>
               <label className="check-row">
                 <input type="checkbox" checked={cloudForm.enabled} onChange={(event) => setCloudForm({ ...cloudForm, enabled: event.target.checked })} />
                 <span>Ativar sincronização de saves com a nuvem</span>
@@ -614,12 +649,15 @@ export function SettingsPage({
             <span className="settings-icon"><ShieldCheck size={19} /></span>
             <div>
               <h2>Sobre esta build</h2>
-              <p>GameSync 1.1.0 · Tauri 2 + React · Windows e Linux</p>
+              <p>GameSync 1.2.0 · Tauri 2 + React · Windows e Linux</p>
             </div>
           </div>
           <p className="settings-hint">
             Biblioteca completa com capas da SteamGridDB, atalhos e Proton, snapshots e nuvem via rclone, backup ZIP e restauração seletiva.
           </p>
+          <button type="button" className="button button--ghost button--small" onClick={onShowOnboarding}>
+            <Wand2 size={15} /> Rever apresentação
+          </button>
         </section>
       </div>
     </div>

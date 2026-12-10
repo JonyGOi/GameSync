@@ -3,6 +3,7 @@ import {
   Check,
   Clipboard,
   Cpu,
+  Download,
   Folder,
   Gamepad2,
   HardDrive,
@@ -25,6 +26,7 @@ interface GameDetailsProps {
   onClose: () => void;
   steamOwned: boolean;
   onPickArtwork: (game: Game) => void;
+  onDownloadArtwork: (game: Game) => void;
   onAddToSteam: (game: Game) => void;
   onRemoveFromSteam: (game: Game) => void;
   onClearArtwork: (game: Game) => void;
@@ -36,6 +38,7 @@ export function GameDetails({
   onClose,
   steamOwned,
   onPickArtwork,
+  onDownloadArtwork,
   onAddToSteam,
   onRemoveFromSteam,
   onClearArtwork,
@@ -185,6 +188,10 @@ export function GameDetails({
               <Sparkles size={16} />
               Buscar artes
             </button>
+            <button type="button" className="button button--secondary" onClick={() => onDownloadArtwork(game)}>
+              <Download size={16} />
+              Baixar arte automática
+            </button>
             <button type="button" className="button button--secondary" onClick={() => onManageSaves(game)}>
               <HardDrive size={16} />
               Saves
@@ -215,7 +222,7 @@ export function GameDetails({
 
           <p className="detail-footnote">
             <Layers3 size={13} />
-            As artes ficam guardadas no GameSync e são copiadas para a grade da Steam junto com o atalho.
+            A busca usa o nome do jogo, a pasta e o executável. As artes são copiadas para a grade da Steam junto com o atalho.
           </p>
         </div>
       </section>

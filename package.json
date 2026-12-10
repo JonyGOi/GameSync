@@ -1,7 +1,7 @@
 {
   "name": "gamesync",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Biblioteca de jogos, atalhos Steam, sincronização de saves e backup ZIP",
   "repository": {
     "type": "git",
@@ -20,6 +20,7 @@
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",
     "@tauri-apps/plugin-dialog": "^2.4.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
     "lucide-react": "^0.468.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

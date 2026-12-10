@@ -10,6 +10,7 @@ import type {
   ArtworkGallery,
   ArtworkKind,
   ArtworkSelection,
+  AutoArtworkReport,
   CloudConfig,
   CloudCredentialsStatus,
   CloudStatus,
@@ -35,6 +36,16 @@ import { defaultConfig } from "../types";
 
 export const isTauri =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export async function openExternal(url: string): Promise<void> {
+  if (!/^https?:\/\//i.test(url)) throw new Error("Link inválido.");
+  if (!isTauri) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  const { openUrl } = await import("@tauri-apps/plugin-opener");
+  await openUrl(url);
+}
 
 function demoGame(
   seed: string,
@@ -316,6 +327,7 @@ export async function applySteamGridDbArtwork(
         logo: selections.find((item) => item.assetType === "logo")?.url ?? game?.localLogo ?? null,
         icon: selections.find((item) => item.assetType === "icon")?.url ?? game?.localIcon ?? null,
         selected: Object.fromEntries(selections.map((item) => [item.assetType, String(item.imageId)])),
+        source: "SteamGridDB",
         updatedAt: new Date().toISOString()
       }
     };
@@ -332,6 +344,57 @@ export async function applyBestSteamGridDbArtwork(gameId: string, sgdbGameId: nu
     ]);
   }
   return invoke<AppliedArtwork>("apply_best_steamgriddb_artwork", { gameId, sgdbGameId });
+}
+
+export async function autoApplyArtwork(gameId: string): Promise<AutoArtworkReport> {
+  if (!isTauri) {
+    await delay(900);
+    const game = DEMO_GAMES.find((item) => item.id === gameId);
+    if (!game) throw new Error("Jogo não encontrado.");
+    const previous = demoConfig.metadata.customArtwork[gameId];
+    const images: Record<ArtworkKind, string> = {
+      grid: DEMO_IMAGES[0],
+      hero: DEMO_IMAGES[1] ?? DEMO_IMAGES[0],
+      logo: DEMO_IMAGES[0],
+      icon: DEMO_IMAGES[0]
+    };
+    const missing: ArtworkKind[] = (["grid", "hero", "logo", "icon"] as ArtworkKind[]).filter(
+      (kind) => !previous?.[kind]
+    );
+    const artwork = {
+      sgdbGameId: previous?.sgdbGameId ?? null,
+      grid: previous?.grid ?? images.grid,
+      hero: previous?.hero ?? images.hero,
+      logo: previous?.logo ?? images.logo,
+      icon: previous?.icon ?? images.icon,
+      selected: previous?.selected ?? {},
+      source: "Steam",
+      updatedAt: new Date().toISOString()
+    };
+    game.localCover = artwork.grid;
+    game.localHero = artwork.hero;
+    game.localLogo = artwork.logo;
+    game.localIcon = artwork.icon;
+    demoConfig.metadata.customArtwork[gameId] = artwork;
+    return {
+      gameId,
+      source: "Steam",
+      matchName: game.name,
+      steamAppId: game.steamAppId,
+      sgdbGameId: artwork.sgdbGameId,
+      applied: missing,
+      artwork
+    };
+  }
+  return invoke<AutoArtworkReport>("auto_apply_artwork", { gameId });
+}
+
+export async function completeOnboarding(): Promise<AppConfig> {
+  if (!isTauri) {
+    demoConfig.onboardingCompleted = true;
+    return demoConfig;
+  }
+  return invoke<AppConfig>("complete_onboarding");
 }
 
 export async function clearGameArtwork(gameId: string): Promise<ScanReport> {
@@ -403,6 +466,8 @@ export async function addGamesToSteam(gameIds: string[]): Promise<SteamWriteResu
       shortcutsPath: "shortcuts.vdf (demonstração)",
       backupPath: null,
       artworkCopied: [],
+      artworkDownloaded: 0,
+      artworkMatches: [],
       compatibilityBackup: null
     };
   }
@@ -675,6 +740,20 @@ export async function saveCloudSettings(cloud: CloudConfig): Promise<AppConfig> 
     return demoConfig;
   }
   return invoke<AppConfig>("save_cloud_settings", { cloud });
+}
+
+export async function connectGoogleDrive(): Promise<AppConfig> {
+  if (!isTauri) {
+    await delay(1600);
+    demoConfig.cloud = {
+      ...demoConfig.cloud,
+      enabled: true,
+      provider: "google-drive",
+      remote: "gamesync-drive:"
+    };
+    return demoConfig;
+  }
+  return invoke<AppConfig>("connect_google_drive");
 }
 
 function demoCloudStatus(gameId?: string | null): CloudStatus {

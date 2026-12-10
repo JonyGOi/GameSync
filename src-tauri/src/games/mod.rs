@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 #[allow(unused_imports)]
 pub use model::{Game, Launcher, ScanReport, ScanWarning};
 use scanners::{
-    battlenet, ea, epic, gog, heroic, itch, legendary, manual, steam, ubisoft, xbox, ScanOutcome,
+    battlenet, ea, epic, gog, heroic, itch, legendary, manual, rockstar, steam, ubisoft, xbox,
+    ScanOutcome,
 };
 
 pub fn scan_all(manual_folders: &[String]) -> ScanReport {
@@ -20,6 +21,7 @@ pub fn scan_all(manual_folders: &[String]) -> ScanReport {
     gog::scan(&mut outcome);
     ea::scan(&mut outcome);
     ubisoft::scan(&mut outcome);
+    rockstar::scan(&mut outcome);
     xbox::scan(&mut outcome);
     battlenet::scan(&mut outcome);
     heroic::scan(&mut outcome);

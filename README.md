@@ -12,7 +12,7 @@
   ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)
   ![Rust](https://img.shields.io/badge/Rust-1.77%2B-000000?logo=rust)
   ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111)
-  ![Versão](https://img.shields.io/badge/versão-1.1.0-b8f35a)
+  ![Versão](https://img.shields.io/badge/versão-1.2.0-b8f35a)
   ![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-b8f35a)
 
   [Baixar a versão mais recente](https://github.com/JonyGOi/GameSync/releases/latest)
@@ -29,12 +29,12 @@ sincronização em nuvem e backup ZIP. Nada exige privilégios de administrador.
 
 | Recurso | O que faz |
 | --- | --- |
-| **Biblioteca** | Steam, Epic (Heroic/Legendary), GOG, EA App, Ubisoft Connect, Xbox/Game Pass, Battle.net, itch.io e pastas manuais |
+| **Biblioteca** | Steam, Epic (Heroic/Legendary), GOG, EA App, Ubisoft Connect, Rockstar Games, Xbox/Game Pass, Battle.net, itch.io e pastas manuais |
 | **Descoberta** | Varredura de uma pasta com detecção de jogos e seleção individual antes de adicionar à biblioteca |
-| **Artes** | Busca, galerias e aplicação de capas na SteamGridDB API v2, com cache e escolha automática |
-| **Steam** | Cria e remove atalhos em `shortcuts.vdf`, grava AppID estável, capas e configuração de Proton |
+| **Artes** | Busca inteligente por nome, pasta e executável; SteamGridDB com fallback público da Steam e cópia automática para a grade da Steam |
+| **Steam** | Cria e remove atalhos em `shortcuts.vdf`, grava AppID estável, capas, heroes, logos, ícones e configuração de Proton |
 | **Saves** | Mapeamento Ludusavi, caminhos Proton/Wine, snapshots locais, restauração por jogo/local e detecção de conflitos |
-| **Nuvem** | Google Drive, Dropbox, OneDrive, S3 e WebDAV via rclone, com retenção de cinco versões |
+| **Nuvem** | Login direto no Google Drive ou qualquer remote rclone (Dropbox, OneDrive, S3, WebDAV), com retenção de cinco versões |
 | **ZIP** | Exportação e importação offline com `manifest.json`, SHA-256, AES-256 e restauração seletiva |
 
 ## Baixar e instalar
@@ -43,7 +43,7 @@ Os instaladores ficam em [Releases](https://github.com/JonyGOi/GameSync/releases
 
 ### Windows 10/11
 
-1. Baixe `GameSync_1.1.0_x64-setup.exe` (NSIS) ou o `.msi`.
+1. Baixe `GameSync_1.2.0_x64-setup.exe` (NSIS) ou o `.msi`.
 2. Execute o instalador. A instalação é **por usuário**, sem UAC.
 3. Abra o GameSync pelo menu Iniciar.
 
@@ -53,7 +53,7 @@ pelo [site da Microsoft](https://developer.microsoft.com/microsoft-edge/webview2
 
 ### Windows portátil (arquivo único)
 
-Baixe `GameSync_1.1.0_x64_portable.exe` e execute de qualquer pasta. Não há instalador,
+Baixe `GameSync_1.2.0_x64_portable.exe` e execute de qualquer pasta. Não há instalador,
 UAC nem arquivos auxiliares: o executável já contém a interface, o ícone e o rclone.
 
 O modo portátil grava configuração, cache, snapshots, artworks, logs e o rclone extraído
@@ -66,14 +66,14 @@ WebView2, presente no Windows 11 e na maioria dos Windows 10 atualizados.
 **AppImage** (recomendado para Bazzite):
 
 ```bash
-chmod +x GameSync_1.1.0_amd64.AppImage
-./GameSync_1.1.0_amd64.AppImage
+chmod +x GameSync_1.2.0_amd64.AppImage
+./GameSync_1.2.0_amd64.AppImage
 ```
 
 **Flatpak** (instalação por usuário, sem sudo):
 
 ```bash
-flatpak install --user GameSync_1.1.0_x86_64.flatpak
+flatpak install --user GameSync_1.2.0_x86_64.flatpak
 flatpak run io.gamesync.desktop
 ```
 
@@ -110,20 +110,39 @@ Os jogos escolhidos entram como pastas manuais e podem ser removidos individualm
 **Configurações → Pastas manuais**. A varredura não altera nenhum arquivo; os saves são
 localizados pelo Ludusavi quando você abre o gerenciador de saves do jogo.
 
+Na primeira execução, o GameSync apresenta os recursos do app, explica o que é a
+SteamGridDB e oferece o campo da chave gratuita. A apresentação pode ser reaberta em
+**Configurações → Rever apresentação**.
+
+### Artes dos jogos
+
+O botão **Baixar arte automática** procura capa vertical, hero, logo e ícone, aplica no
+GameSync e copia para a grade da Steam quando o jogo já tem atalho. Ao adicionar um jogo
+à Steam, essa busca acontece antes da criação do atalho.
+
+A correspondência não depende só do título exato: o app também usa o nome da pasta de
+instalação, o executável e apelidos conhecidos (por exemplo, `GTA5.exe` → *Grand Theft
+Auto V*). Se a chave da SteamGridDB não estiver configurada ou não houver resultado,
+então busca artes públicas na loja da Steam sem precisar de chave.
+
 ### SteamGridDB
 
 1. Crie uma conta em [steamgriddb.com](https://www.steamgriddb.com/).
 2. Abra **Preferences → API** e gere uma chave pessoal.
 3. No GameSync, vá em **Configurações → SteamGridDB**, cole a chave e salve.
 
-A chave é validada contra a API v2 e fica no **cofre do sistema** (Windows Credential
-Manager / Secret Service), nunca em `config.json` ou nos logs.
+A chave é opcional. Ela é validada contra a API v2 e fica no **cofre do sistema** (Windows
+Credential Manager / Secret Service), nunca em `config.json` ou nos logs.
 
 ### Nuvem com rclone
 
+O jeito mais simples é abrir **Configurações → Sincronização com a nuvem** e clicar em
+**Conectar Google Drive**. O navegador abre a autorização do Google e o token fica no
+cofre do sistema; o app cria o remote `gamesync-drive:` e ativa a sincronização.
+
 O rclone é incluído nos instaladores oficiais gerados pelo workflow de release. Para
-usar outra instalação, o app também procura `rclone` no `PATH` e em um caminho informado
-nas configurações.
+usar outra conta ou provedor, o app também procura `rclone` no `PATH` e em um caminho
+informado nas configurações.
 
 1. Em qualquer máquina, rode `rclone config` e crie um remote (por exemplo `gdrive`).
 2. No GameSync, escolha o provedor e informe o remote, por exemplo `gdrive:GameSync`.
@@ -212,8 +231,8 @@ npm run tauri build
 
 Artefatos em `src-tauri/target/release/bundle/`:
 
-- Windows: `nsis/GameSync_1.1.0_x64-setup.exe`, `msi/GameSync_1.1.0_x64_en-US.msi` e o portátil `GameSync_1.1.0_x64_portable.exe`;
-- Linux: `appimage/GameSync_1.1.0_amd64.AppImage` e `deb/GameSync_1.1.0_amd64.deb`.
+- Windows: `nsis/GameSync_1.2.0_x64-setup.exe`, `msi/GameSync_1.2.0_x64_en-US.msi` e o portátil `GameSync_1.2.0_x64_portable.exe`;
+- Linux: `appimage/GameSync_1.2.0_amd64.AppImage` e `deb/GameSync_1.2.0_amd64.deb`.
 
 Para gerar apenas o executável portátil (Windows, com `rclone.exe` em
 `src-tauri/resources/`):
@@ -223,7 +242,7 @@ npm run build:portable
 ```
 
 O resultado fica em `src-tauri/target/release/gamesync.exe`; o CI o publica renomeado
-como `GameSync_1.1.0_x64_portable.exe`.
+como `GameSync_1.2.0_x64_portable.exe`.
 
 O workflow `.github/workflows/release.yml` compila Windows (instaladores e portátil),
 AppImage, `.deb` e Flatpak,
@@ -232,7 +251,7 @@ enviada. Para gerar o Flatpak localmente:
 
 ```bash
 flatpak-builder --user --force-clean --repo=flatpak-repo build-dir flatpak/io.gamesync.desktop.yml
-flatpak build-bundle flatpak-repo GameSync_1.1.0_x86_64.flatpak io.gamesync.desktop
+flatpak build-bundle flatpak-repo GameSync_1.2.0_x86_64.flatpak io.gamesync.desktop
 ```
 
 Copie o binário para `flatpak/gamesync`, o rclone para `flatpak/rclone` e o ícone para

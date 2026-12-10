@@ -464,7 +464,7 @@ fn grid_asset_name(appid: i32, kind: &str, extension: &str) -> String {
 }
 
 fn copy_artwork(
-    game: &Game,
+    game_id: &str,
     root: &Path,
     user: &str,
     appid: i32,
@@ -473,7 +473,7 @@ fn copy_artwork(
     if !config.steam.copy_artwork {
         return Vec::new();
     }
-    let Some(artwork) = config.metadata.custom_artwork.get(&game.id) else {
+    let Some(artwork) = config.metadata.custom_artwork.get(game_id) else {
         return Vec::new();
     };
     let grid = root.join("userdata").join(user).join("config/grid");
@@ -497,11 +497,64 @@ fn copy_artwork(
             .and_then(|value| value.to_str())
             .unwrap_or("png");
         let destination = grid.join(grid_asset_name(appid, kind, extension));
+        for old_extension in ["png", "jpg", "jpeg", "webp"] {
+            let old = grid.join(grid_asset_name(appid, kind, old_extension));
+            if old != destination {
+                let _ = fs::remove_file(old);
+            }
+        }
         if fs::copy(source, &destination).is_ok() {
             copied.push(destination.display().to_string());
         }
     }
     copied
+}
+
+pub fn remove_artwork_for_game(app_config: &AppConfig, game_id: &str) -> Result<usize, String> {
+    let (root, user, path) = context(app_config)?;
+    let entries = read_entries(&path)?;
+    let Some(appid) = entries.iter().find_map(|entry| {
+        let marker = entry_string(entry, "DevkitGameID")?;
+        if marker == format!("{MARKER}{game_id}") {
+            entry_int(entry, "appid")
+        } else {
+            None
+        }
+    }) else {
+        return Ok(0);
+    };
+    let grid = root.join("userdata").join(user).join("config/grid");
+    let mut removed = 0;
+    for kind in ["", "_hero", "_logo", "_icon"] {
+        for extension in ["png", "jpg", "jpeg", "webp"] {
+            let path = grid.join(grid_asset_name(appid, kind, extension));
+            if fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
+pub fn sync_artwork_for_game(app_config: &AppConfig, game_id: &str) -> Result<usize, String> {
+    if !app_config.steam.copy_artwork {
+        return Ok(0);
+    }
+    let (root, user, path) = context(app_config)?;
+    let entries = read_entries(&path)?;
+    let appid = entries
+        .iter()
+        .find_map(|entry| {
+            let marker = entry_string(entry, "DevkitGameID")?;
+            if marker == format!("{MARKER}{game_id}") {
+                entry_int(entry, "appid")
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| "Esse jogo ainda não tem atalho na Steam.".to_string())?;
+    let copied = copy_artwork(game_id, &root, &user, appid, app_config);
+    Ok(copied.len())
 }
 
 fn shortcut_entry(
@@ -591,6 +644,8 @@ pub struct SteamWriteResult {
     pub shortcuts_path: String,
     pub backup_path: Option<String>,
     pub artwork_copied: Vec<String>,
+    pub artwork_downloaded: usize,
+    pub artwork_matches: Vec<String>,
     pub compatibility_backup: Option<String>,
 }
 
@@ -732,7 +787,7 @@ pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteRes
             entries.push((entries.len().to_string(), shortcut));
             added += 1;
         }
-        artwork_copied.extend(copy_artwork(game, &root, &user, appid, app_config));
+        artwork_copied.extend(copy_artwork(&game.id, &root, &user, appid, app_config));
         if proton {
             let compat = root
                 .join("steamapps")
@@ -765,6 +820,8 @@ pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteRes
         shortcuts_path: path.display().to_string(),
         backup_path: backup_path.map(|path| path.display().to_string()),
         artwork_copied,
+        artwork_downloaded: 0,
+        artwork_matches: Vec::new(),
         compatibility_backup: compatibility_backup.map(|path| path.display().to_string()),
     })
 }

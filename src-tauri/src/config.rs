@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use tauri::AppHandle;
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -17,6 +17,7 @@ pub struct AppConfig {
     pub saves: SavesConfig,
     pub cloud: CloudConfig,
     pub archive: ArchiveConfig,
+    pub onboarding_completed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,6 +51,7 @@ pub struct GameArtwork {
     pub logo: Option<String>,
     pub icon: Option<String>,
     pub selected: BTreeMap<String, String>,
+    pub source: Option<String>,
     pub updated_at: Option<String>,
 }
 
@@ -210,6 +212,7 @@ impl Default for AppConfig {
             saves: SavesConfig::default(),
             cloud: CloudConfig::default(),
             archive: ArchiveConfig::default(),
+            onboarding_completed: false,
         }
     }
 }

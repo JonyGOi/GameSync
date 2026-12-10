@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -13,6 +14,8 @@ use crate::games::Game;
 use crate::security;
 
 const API_BASE: &str = "https://www.steamgriddb.com/api/v2";
+const STEAM_STORE_SEARCH: &str = "https://store.steampowered.com/api/storesearch/";
+const STEAM_CDN: &str = "https://cdn.cloudflare.steamstatic.com/steam/apps";
 const CACHE_TTL: Duration = Duration::from_secs(60 * 60 * 12);
 const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
 
@@ -90,6 +93,18 @@ pub struct SelectedArtwork {
 #[serde(rename_all = "camelCase")]
 pub struct AppliedArtwork {
     pub sgdb_game_id: u64,
+    pub artwork: GameArtwork,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoArtworkReport {
+    pub game_id: String,
+    pub source: String,
+    pub match_name: String,
+    pub steam_app_id: Option<u32>,
+    pub sgdb_game_id: Option<u64>,
+    pub applied: Vec<String>,
     pub artwork: GameArtwork,
 }
 
@@ -450,6 +465,677 @@ pub async fn gallery_filtered(
     fetch_assets(app, endpoint, sgdb_game_id, &filters).await
 }
 
+fn normalized_title(value: &str) -> String {
+    value
+        .to_lowercase()
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn compact_title(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn title_tokens(value: &str) -> BTreeSet<String> {
+    value
+        .to_lowercase()
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn split_camel_case(value: &str) -> String {
+    let mut output = String::with_capacity(value.len() + 8);
+    let mut previous: Option<char> = None;
+    for character in value.chars() {
+        let boundary = previous.is_some_and(|last| {
+            (character.is_uppercase() && last.is_lowercase())
+                || (character.is_ascii_digit() && last.is_ascii_alphabetic())
+                || (character.is_alphabetic() && last.is_ascii_digit())
+        });
+        if boundary {
+            output.push(' ');
+        }
+        output.push(character);
+        previous = Some(character);
+    }
+    output
+}
+
+fn executable_title(raw: &str) -> String {
+    let file = raw
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .trim_end_matches(".exe")
+        .trim_end_matches(".x86_64")
+        .trim_end_matches(".x86")
+        .trim_end_matches(".appimage")
+        .trim_end_matches(".run");
+    let spaced = split_camel_case(&file.replace(['_', '-', '.'], " "));
+    let ignored = [
+        "launcher", "launch", "win64", "win32", "x64", "x86", "shipping", "client", "binaries",
+        "binary", "bin", "app", "start", "play", "release", "retail", "steam", "epic", "gog",
+        "rockstar", "ubisoft", "amazon", "engine", "ue4", "ue5", "unity", "crsdk", "final", "game",
+        "games",
+    ];
+    let words: Vec<&str> = spaced
+        .split_whitespace()
+        .filter(|word| !ignored.contains(&word.to_lowercase().as_str()))
+        .filter(|word| {
+            let lower = word.to_lowercase();
+            !(lower.len() > 1
+                && lower.starts_with('v')
+                && lower[1..]
+                    .chars()
+                    .all(|character| character.is_ascii_digit() || character == '.'))
+        })
+        .collect();
+    if words.is_empty() {
+        let cleaned = file.replace(['_', '-', '.'], " ");
+        cleaned
+            .split_whitespace()
+            .map(|word| {
+                let mut characters = word.chars();
+                match characters.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), characters.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        words.join(" ")
+    }
+}
+
+fn known_alias(compact: &str) -> Option<&'static str> {
+    match compact {
+        "gta5" | "gtav" | "grandtheftauto5" | "grandtheftautov" => Some("Grand Theft Auto V"),
+        "gta4" | "gtaiv" | "grandtheftauto4" => Some("Grand Theft Auto IV"),
+        "rdr2" | "reddeadredemption2" => Some("Red Dead Redemption 2"),
+        "bg3" | "baldursgate3" => Some("Baldur's Gate 3"),
+        "cp2077" | "cyberpunk2077" => Some("Cyberpunk 2077"),
+        "efootball" => Some("eFootball"),
+        "fc24" => Some("EA SPORTS FC 24"),
+        "fc25" => Some("EA SPORTS FC 25"),
+        "re4" | "residentevil4" => Some("Resident Evil 4"),
+        "re2" | "residentevil2" => Some("Resident Evil 2"),
+        "re3" | "residentevil3" => Some("Resident Evil 3"),
+        "tlou" | "tlou1" | "thelastofus" => Some("The Last of Us Part I"),
+        "gow" | "godofwar" => Some("God of War"),
+        "mk1" | "mortalkombat1" => Some("Mortal Kombat 1"),
+        "acvalhalla" | "assassinscreedvalhalla" => Some("Assassin's Creed Valhalla"),
+        "acodyssey" | "assassinscreedodyssey" => Some("Assassin's Creed Odyssey"),
+        "acorigins" | "assassinscreedorigins" => Some("Assassin's Creed Origins"),
+        "acmirage" | "assassinscreedmirage" => Some("Assassin's Creed Mirage"),
+        "farcry5" => Some("Far Cry 5"),
+        "farcry6" => Some("Far Cry 6"),
+        "watchdogs2" => Some("Watch Dogs 2"),
+        "watchdogslegion" => Some("Watch Dogs: Legion"),
+        "nfsheat" => Some("Need for Speed Heat"),
+        "nfspayback" => Some("Need for Speed Payback"),
+        "horizonzerodawn" => Some("Horizon Zero Dawn"),
+        "horizonforbiddenwest" => Some("Horizon Forbidden West"),
+        "spiderman" | "marvelsspiderman" => Some("Marvel's Spider-Man Remastered"),
+        "spiderman2" | "marvelsspiderman2" => Some("Marvel's Spider-Man 2"),
+        "them" => Some("The Elder Scrolls Online"),
+        "eso" => Some("The Elder Scrolls Online"),
+        "forzahorizon5" => Some("Forza Horizon 5"),
+        "forzahorizon4" => Some("Forza Horizon 4"),
+        "haloinfinite" => Some("Halo Infinite"),
+        "destiny2" => Some("Destiny 2"),
+        "warframe" => Some("Warframe"),
+        "roblox" => Some("Roblox"),
+        "minecraft" => Some("Minecraft"),
+        "terraria" => Some("Terraria"),
+        "stardewvalley" => Some("Stardew Valley"),
+        "hollowknight" => Some("Hollow Knight"),
+        "celeste" => Some("Celeste"),
+        "hades" => Some("Hades"),
+        "hades2" => Some("Hades II"),
+        "balatro" => Some("Balatro"),
+        "palworld" => Some("Palworld"),
+        "helldivers2" => Some("HELLDIVERS 2"),
+        "silenthill2" => Some("SILENT HILL 2"),
+        "alanwake2" => Some("Alan Wake 2"),
+        "liesofp" => Some("Lies of P"),
+        "starfield" => Some("Starfield"),
+        "diablo4" => Some("Diablo IV"),
+        "overwatch2" => Some("Overwatch 2"),
+        "apexlegends" => Some("Apex Legends"),
+        "rainbowsixsiege" => Some("Rainbow Six Siege"),
+        "r6siege" => Some("Rainbow Six Siege"),
+        "deadbydaylight" => Some("Dead by Daylight"),
+        "dbd" => Some("Dead by Daylight"),
+        "leagueoflegends" => Some("League of Legends"),
+        "valorant" => Some("VALORANT"),
+        "cs2" => Some("Counter-Strike 2"),
+        "csgo" => Some("Counter-Strike 2"),
+        "pubg" => Some("PUBG: BATTLEGROUNDS"),
+        "fortnite" => Some("Fortnite"),
+        "genshinimpact" => Some("Genshin Impact"),
+        "honkaistarrail" => Some("Honkai: Star Rail"),
+        "wutheringwaves" => Some("Wuthering Waves"),
+        _ => None,
+    }
+}
+
+fn add_query(terms: &mut Vec<String>, value: &str) {
+    let cleaned = value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .trim_matches(['-', '_', '.', ' '])
+        .to_string();
+    if cleaned.len() >= 2
+        && cleaned.len() <= 90
+        && !terms
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&cleaned))
+    {
+        terms.push(cleaned);
+    }
+}
+
+fn query_terms(game: &Game) -> Vec<String> {
+    let mut terms = Vec::new();
+    add_query(&mut terms, &game.name);
+    if let Some(executable) = game.executable.as_deref() {
+        add_query(&mut terms, &executable_title(executable));
+    }
+    let folder = std::path::Path::new(&game.install_path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    add_query(&mut terms, &executable_title(&folder));
+
+    let seeds = terms.clone();
+    for seed in seeds {
+        if let Some(alias) = known_alias(&compact_title(&seed)) {
+            add_query(&mut terms, alias);
+        }
+    }
+    if let Some(executable) = game.executable.as_deref() {
+        if let Some(alias) = known_alias(&compact_title(&executable_title(executable))) {
+            add_query(&mut terms, alias);
+        }
+    }
+    add_query(&mut terms, &game.name);
+    terms.truncate(6);
+    terms
+}
+
+fn bigram_dice(left: &str, right: &str) -> f64 {
+    let left: Vec<char> = left.chars().collect();
+    let right: Vec<char> = right.chars().collect();
+    if left.len() < 2 || right.len() < 2 {
+        return if left == right { 1.0 } else { 0.0 };
+    }
+    let mut left_pairs = BTreeSet::new();
+    for pair in left.windows(2) {
+        left_pairs.insert((pair[0], pair[1]));
+    }
+    let mut right_pairs = BTreeSet::new();
+    for pair in right.windows(2) {
+        right_pairs.insert((pair[0], pair[1]));
+    }
+    let overlap = left_pairs.intersection(&right_pairs).count();
+    (2.0 * overlap as f64) / (left_pairs.len() + right_pairs.len()) as f64
+}
+
+fn score_title(query: &str, candidate: &str, verified: bool, same_app: bool) -> i32 {
+    let query_normalized = normalized_title(query);
+    let candidate_normalized = normalized_title(candidate);
+    let query_compact = compact_title(query);
+    let candidate_compact = compact_title(candidate);
+    let alias_matches = known_alias(&query_compact).is_some_and(|alias| {
+        normalized_title(alias) == candidate_normalized || compact_title(alias) == candidate_compact
+    }) || known_alias(&candidate_compact).is_some_and(|alias| {
+        normalized_title(alias) == query_normalized || compact_title(alias) == query_compact
+    });
+    let mut score = if query_normalized == candidate_normalized {
+        1000
+    } else if query_compact == candidate_compact {
+        960
+    } else if alias_matches {
+        990
+    } else if candidate_normalized.contains(&query_normalized)
+        || query_normalized.contains(&candidate_normalized)
+    {
+        840
+    } else {
+        0
+    };
+    let query_tokens = title_tokens(query);
+    let candidate_tokens = title_tokens(candidate);
+    if !query_tokens.is_empty() && !candidate_tokens.is_empty() {
+        let overlap = query_tokens.intersection(&candidate_tokens).count() as f64;
+        let coverage = overlap / query_tokens.len() as f64;
+        let precision = overlap / candidate_tokens.len() as f64;
+        let token_score = (coverage * 720.0 + precision * 180.0) as i32;
+        let dice = (bigram_dice(&query_compact, &candidate_compact) * 240.0) as i32;
+        score = score.max(token_score).max(dice);
+        if query_tokens.is_subset(&candidate_tokens) && candidate_tokens.len() > query_tokens.len()
+        {
+            score -= 35;
+        }
+    }
+    if verified {
+        score += 25;
+    }
+    if same_app {
+        score += 220;
+    }
+    score.max(0)
+}
+
+#[derive(Debug, Clone)]
+struct MatchCandidate {
+    name: String,
+    source: &'static str,
+    sgdb_id: Option<u64>,
+    steam_app_id: Option<u32>,
+    score: i32,
+}
+
+fn looks_like_extra(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    [
+        "soundtrack",
+        "demo",
+        "artbook",
+        "art book",
+        "season pass",
+        "dlc",
+    ]
+    .iter()
+    .any(|word| {
+        lower.ends_with(&format!(" {word}"))
+            || lower.ends_with(&format!(": {word}"))
+            || lower.contains(&format!("({word}"))
+            || lower.contains(&format!(" - {word}"))
+    })
+}
+
+async fn steam_store_search(term: &str) -> Result<Vec<(u32, String)>, String> {
+    let encoded: String = url::form_urlencoded::byte_serialize(term.as_bytes()).collect();
+    let url = format!("{STEAM_STORE_SEARCH}?term={encoded}&l=portuguese&cc=BR");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("GameSync/1.2 (+https://github.com/JonyGOi/GameSync)")
+        .build()
+        .map_err(|error| format!("Não foi possível preparar a busca na Steam: {error}"))?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| format!("Falha ao buscar na loja da Steam: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "A loja da Steam respondeu com HTTP {}.",
+            response.status().as_u16()
+        ));
+    }
+    let body = response
+        .text()
+        .await
+        .map_err(|error| format!("Resposta inválida da loja da Steam: {error}"))?;
+    let document: Value = serde_json::from_str(&body)
+        .map_err(|error| format!("A loja da Steam não retornou JSON válido: {error}"))?;
+    Ok(document
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = item.get("id").and_then(Value::as_u64)? as u32;
+                    let name = item.get("name").and_then(Value::as_str)?.to_string();
+                    if id == 0 || looks_like_extra(&name) {
+                        return None;
+                    }
+                    Some((id, name))
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+async fn steamgriddb_game_for_app(
+    app: &AppHandle,
+    key: &str,
+    steam_app_id: u32,
+) -> Option<(u64, String)> {
+    let url = api_url(&format!("games/steam/{steam_app_id}"), &[]);
+    let payload = cached_request(app, key, &url).await.ok()?;
+    let id = u64_value(&payload, "id");
+    if id == 0 {
+        return None;
+    }
+    Some((id, string_value(&payload, "name")))
+}
+
+async fn find_candidates(app: &AppHandle, game: &Game) -> Vec<MatchCandidate> {
+    let terms = query_terms(game);
+    let key = security::steamgriddb_key().ok().flatten();
+    let mut candidates = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    if let Some(key) = key.as_deref() {
+        if let Some(steam_app_id) = game.steam_app_id {
+            if let Some((id, name)) = steamgriddb_game_for_app(app, key, steam_app_id).await {
+                seen.insert(format!("sgdb:{id}"));
+                candidates.push(MatchCandidate {
+                    name,
+                    source: "SteamGridDB",
+                    sgdb_id: Some(id),
+                    steam_app_id: Some(steam_app_id),
+                    score: 2000,
+                });
+            }
+        }
+        for term in terms.iter().take(4) {
+            let Ok(results) = search(app, term).await else {
+                continue;
+            };
+            for result in results {
+                if !seen.insert(format!("sgdb:{}", result.id)) {
+                    continue;
+                }
+                let score = score_title(term, &result.name, result.verified, false);
+                candidates.push(MatchCandidate {
+                    name: result.name,
+                    source: "SteamGridDB",
+                    sgdb_id: Some(result.id),
+                    steam_app_id: result.steam_app_id,
+                    score: score + 40,
+                });
+            }
+        }
+    }
+
+    for term in terms.iter().take(4) {
+        let Ok(results) = steam_store_search(term).await else {
+            continue;
+        };
+        for (steam_app_id, name) in results {
+            let key = format!("steam:{steam_app_id}");
+            if !seen.insert(key) {
+                continue;
+            }
+            let same_app = game.steam_app_id == Some(steam_app_id);
+            let score = score_title(term, &name, false, same_app);
+            candidates.push(MatchCandidate {
+                name,
+                source: "Steam",
+                sgdb_id: None,
+                steam_app_id: Some(steam_app_id),
+                score,
+            });
+        }
+    }
+
+    candidates.sort_by(|left, right| right.score.cmp(&left.score));
+    candidates
+}
+
+fn missing_kinds(artwork: &GameArtwork) -> Vec<String> {
+    [
+        ("grid", artwork.grid.is_some()),
+        ("hero", artwork.hero.is_some()),
+        ("logo", artwork.logo.is_some()),
+        ("icon", artwork.icon.is_some()),
+    ]
+    .into_iter()
+    .filter(|(_, present)| !present)
+    .map(|(kind, _)| kind.to_string())
+    .collect()
+}
+
+fn steam_asset_id(app_id: u32, kind: &str) -> u64 {
+    let offset = match kind {
+        "grid" => 1,
+        "hero" => 2,
+        "logo" => 3,
+        _ => 4,
+    };
+    u64::from(app_id) * 10 + offset
+}
+
+async fn fill_from_steam(
+    app: &AppHandle,
+    game: &Game,
+    steam_app_id: u32,
+    missing: &[String],
+) -> Result<Vec<String>, String> {
+    let mut artwork = config::load(app)?
+        .metadata
+        .custom_artwork
+        .get(&game.id)
+        .cloned()
+        .unwrap_or_default();
+    let mut applied = Vec::new();
+    for kind in missing {
+        let urls: Vec<String> = match kind.as_str() {
+            "grid" => vec![
+                format!("{STEAM_CDN}/{steam_app_id}/library_600x900_2x.jpg"),
+                format!("{STEAM_CDN}/{steam_app_id}/library_600x900.jpg"),
+            ],
+            "hero" => vec![format!("{STEAM_CDN}/{steam_app_id}/library_hero.jpg")],
+            "logo" => vec![format!("{STEAM_CDN}/{steam_app_id}/logo.png")],
+            _ => Vec::new(),
+        };
+        let image_id = steam_asset_id(steam_app_id, kind);
+        for url in urls {
+            match store_asset(app, &game.id, kind, image_id, &url).await {
+                Ok(path) => {
+                    match kind.as_str() {
+                        "grid" => artwork.grid = Some(path),
+                        "hero" => artwork.hero = Some(path),
+                        "logo" => artwork.logo = Some(path),
+                        "icon" => artwork.icon = Some(path),
+                        _ => {}
+                    }
+                    artwork.selected.insert(kind.clone(), image_id.to_string());
+                    applied.push(kind.clone());
+                    break;
+                }
+                Err(error) => log::debug!("Arte Steam indisponível em {url}: {error}"),
+            }
+        }
+    }
+    if applied.is_empty() {
+        return Err("A Steam não tinha artes públicas para este jogo.".to_string());
+    }
+    if artwork.source.is_none() {
+        artwork.source = Some("Steam".to_string());
+    }
+    artwork.updated_at =
+        Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    let mut config = config::load(app)?;
+    config
+        .metadata
+        .custom_artwork
+        .insert(game.id.clone(), artwork);
+    config::save(app, &config)?;
+    Ok(applied)
+}
+
+async fn fill_from_steamgriddb(
+    app: &AppHandle,
+    game: &Game,
+    sgdb_id: u64,
+    missing: &[String],
+) -> Result<Vec<String>, String> {
+    let gallery = gallery(app, sgdb_id).await?;
+    let mut selections = Vec::new();
+    for kind in missing {
+        let assets = match kind.as_str() {
+            "grid" => &gallery.grid,
+            "hero" => &gallery.hero,
+            "logo" => &gallery.logo,
+            "icon" => &gallery.icon,
+            _ => continue,
+        };
+        if let Some(asset) = assets.first() {
+            selections.push(SelectedArtwork {
+                asset_type: kind.clone(),
+                image_id: asset.id,
+                url: asset.url.clone(),
+            });
+        }
+    }
+    if selections.is_empty() {
+        return Err("A SteamGridDB não tinha artes para este jogo.".to_string());
+    }
+    apply_selected(app, &game.id, sgdb_id, selections).await?;
+    Ok(missing.to_vec())
+}
+
+pub async fn auto_apply(
+    app: &AppHandle,
+    game: &Game,
+    overwrite: bool,
+) -> Result<AutoArtworkReport, String> {
+    let config = config::load(app)?;
+    let existing = config
+        .metadata
+        .custom_artwork
+        .get(&game.id)
+        .cloned()
+        .unwrap_or_default();
+    let missing = if overwrite {
+        vec![
+            "grid".to_string(),
+            "hero".to_string(),
+            "logo".to_string(),
+            "icon".to_string(),
+        ]
+    } else {
+        missing_kinds(&existing)
+    };
+    if missing.is_empty() {
+        return Ok(AutoArtworkReport {
+            game_id: game.id.clone(),
+            source: existing
+                .source
+                .clone()
+                .unwrap_or_else(|| "Arte existente".to_string()),
+            match_name: game.name.clone(),
+            steam_app_id: game.steam_app_id,
+            sgdb_game_id: existing.sgdb_game_id,
+            applied: Vec::new(),
+            artwork: existing,
+        });
+    }
+
+    let candidates = find_candidates(app, game).await;
+    let mut errors = Vec::new();
+    for candidate in candidates.iter().filter(|candidate| candidate.score >= 470) {
+        let result = match candidate.source {
+            "SteamGridDB" => {
+                let Some(sgdb_id) = candidate.sgdb_id else {
+                    continue;
+                };
+                fill_from_steamgriddb(app, game, sgdb_id, &missing).await
+            }
+            "Steam" => {
+                let Some(steam_app_id) = candidate.steam_app_id else {
+                    continue;
+                };
+                fill_from_steam(app, game, steam_app_id, &missing).await
+            }
+            _ => continue,
+        };
+        match result {
+            Ok(applied) => {
+                let mut applied = applied;
+                if let Some(steam_app_id) = candidate.steam_app_id {
+                    let remaining = config::load(app)?
+                        .metadata
+                        .custom_artwork
+                        .get(&game.id)
+                        .map(missing_kinds)
+                        .unwrap_or_default();
+                    if !remaining.is_empty() {
+                        if let Ok(extra) =
+                            fill_from_steam(app, game, steam_app_id, &remaining).await
+                        {
+                            applied.extend(extra);
+                        }
+                    }
+                }
+                if applied.is_empty() {
+                    errors.push(format!("{}: nenhuma arte disponível", candidate.name));
+                    continue;
+                }
+                let artwork = config::load(app)?
+                    .metadata
+                    .custom_artwork
+                    .get(&game.id)
+                    .cloned()
+                    .unwrap_or_default();
+                log::info!(
+                    "Artes automáticas de {} aplicadas a {} ({} tipos)",
+                    candidate.source,
+                    game.name,
+                    applied.len()
+                );
+                return Ok(AutoArtworkReport {
+                    game_id: game.id.clone(),
+                    source: candidate.source.to_string(),
+                    match_name: candidate.name.clone(),
+                    steam_app_id: candidate.steam_app_id,
+                    sgdb_game_id: candidate.sgdb_id.or(artwork.sgdb_game_id),
+                    applied,
+                    artwork,
+                });
+            }
+            Err(error) => errors.push(format!("{}: {error}", candidate.name)),
+        }
+    }
+
+    let existing = config::load(app)?
+        .metadata
+        .custom_artwork
+        .get(&game.id)
+        .cloned()
+        .unwrap_or_default();
+    if existing.grid.is_some() || existing.hero.is_some() || existing.logo.is_some() {
+        return Ok(AutoArtworkReport {
+            game_id: game.id.clone(),
+            source: existing
+                .source
+                .clone()
+                .unwrap_or_else(|| "Arte existente".to_string()),
+            match_name: game.name.clone(),
+            steam_app_id: game.steam_app_id,
+            sgdb_game_id: existing.sgdb_game_id,
+            applied: Vec::new(),
+            artwork: existing,
+        });
+    }
+
+    let detail = errors
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "nenhum jogo correspondente foi encontrado".to_string());
+    Err(format!(
+        "Não encontrei artes automáticas para “{}”. {detail} Tente ajustar o nome ou usar a galeria manual.",
+        game.name
+    ))
+}
+
 fn sanitize_component(value: &str) -> String {
     value
         .chars()
@@ -501,12 +1187,14 @@ fn valid_image_magic(bytes: &[u8], extension: &str) -> bool {
 
 async fn download_image(url: &str) -> Result<(Vec<u8>, &'static str), String> {
     let parsed = Url::parse(url).map_err(|_| "URL de imagem inválida.".to_string())?;
-    if parsed.scheme() != "https"
-        || !parsed
-            .host_str()
-            .is_some_and(|host| host.ends_with("steamgriddb.com"))
-    {
-        return Err("A SteamGridDB retornou uma URL de imagem não confiável.".to_string());
+    let trusted_host = parsed.host_str().is_some_and(|host| {
+        host.ends_with("steamgriddb.com")
+            || host.ends_with("steamstatic.com")
+            || host.ends_with("steamcontent.com")
+            || host == "steamcdn-a.akamaihd.net"
+    });
+    if parsed.scheme() != "https" || !trusted_host {
+        return Err("A fonte retornou uma URL de imagem não confiável.".to_string());
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
@@ -593,6 +1281,7 @@ pub async fn apply_selected(
         .cloned()
         .unwrap_or_default();
     artwork.sgdb_game_id = Some(sgdb_game_id);
+    artwork.source = Some("SteamGridDB".to_string());
     for selection in selections {
         let path = store_asset(
             app,
@@ -737,6 +1426,29 @@ mod tests {
         let generic = asset(3, 600, 900, "", 1);
         assert!(rank_asset(&portrait) > rank_asset(&generic));
         assert!(rank_asset(&portrait) > rank_asset(&wide));
+    }
+
+    #[test]
+    fn soundtrack_and_demo_filters_do_not_drop_real_titles() {
+        assert!(looks_like_extra("Celeste Soundtrack"));
+        assert!(looks_like_extra("Hades II (Soundtrack)"));
+        assert!(looks_like_extra("Portal 2 - Demo"));
+        assert!(!looks_like_extra("Demon's Souls"));
+        assert!(!looks_like_extra("Demolition Inc."));
+        assert!(!looks_like_extra("DLC Quest"));
+    }
+
+    #[test]
+    fn intelligent_queries_recover_names_from_executables() {
+        assert_eq!(executable_title("GTA5.exe"), "GTA 5");
+        assert_eq!(executable_title("eFootball.exe"), "e Football");
+        assert_eq!(executable_title("RDR2.exe"), "RDR 2");
+        assert_eq!(known_alias("gta5"), Some("Grand Theft Auto V"));
+        assert_eq!(known_alias("rdr2"), Some("Red Dead Redemption 2"));
+        assert!(score_title("GTA 5", "Grand Theft Auto V", false, false) >= 470);
+        assert!(score_title("Portal 2", "Portal 2", true, false) > 900);
+        assert!(score_title("Portal 2", "Portal 2 Soundtrack", false, false) > 400);
+        assert!(score_title("Hades", "Hades II", false, false) < 900);
     }
 
     #[test]
