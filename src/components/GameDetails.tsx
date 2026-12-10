@@ -14,6 +14,7 @@ import {
   RotateCcw,
   EyeOff,
   Sparkles,
+  LoaderCircle,
   Trash2,
   X
 } from "lucide-react";
@@ -27,6 +28,8 @@ interface GameDetailsProps {
   game: Game | null;
   onClose: () => void;
   steamOwned: boolean;
+  /** Operação de atalho em andamento neste jogo (adicionar/remover). */
+  steamBusy?: "add" | "remove" | null;
   onPickArtwork: (game: Game) => void;
   onDownloadArtwork: (game: Game) => void;
   onAddToSteam: (game: Game) => void;
@@ -40,6 +43,7 @@ export function GameDetails({
   game,
   onClose,
   steamOwned,
+  steamBusy = null,
   onPickArtwork,
   onDownloadArtwork,
   onAddToSteam,
@@ -205,14 +209,26 @@ export function GameDetails({
                 Já está na Steam
               </button>
             ) : steamOwned ? (
-              <button type="button" className="button button--secondary" onClick={() => onRemoveFromSteam(game)}>
-                <Trash2 size={16} />
-                Remover atalho
+              <button
+                type="button"
+                className="button button--secondary"
+                onClick={() => onRemoveFromSteam(game)}
+                disabled={steamBusy !== null}
+                aria-busy={steamBusy === "remove"}
+              >
+                {steamBusy === "remove" ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}
+                {steamBusy === "remove" ? "Removendo..." : "Remover atalho"}
               </button>
             ) : (
-              <button type="button" className="button button--secondary" onClick={() => onAddToSteam(game)}>
-                <MonitorUp size={16} />
-                Adicionar à Steam
+              <button
+                type="button"
+                className="button button--secondary"
+                onClick={() => onAddToSteam(game)}
+                disabled={steamBusy !== null}
+                aria-busy={steamBusy === "add"}
+              >
+                {steamBusy === "add" ? <LoaderCircle size={16} className="spin" /> : <MonitorUp size={16} />}
+                {steamBusy === "add" ? "Adicionando..." : "Adicionar à Steam"}
               </button>
             )}
             {hasCustomArtwork && (

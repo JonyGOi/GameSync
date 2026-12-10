@@ -8,21 +8,9 @@ use crate::games::{self, ScanReport};
 
 #[tauri::command]
 pub fn scan_games(app: AppHandle) -> Result<ScanReport, String> {
-    let config = config::load(&app)?;
-    let mut report = games::scan_all(&config.manual_folders);
-    crate::metadata::apply_config(&mut report.games, &config);
-    // Jogos ocultos continuam na varredura (saves e atalhos funcionam), só
+    // Jogos ocultos continuam sendo varridos (saves e atalhos funcionam), só
     // não aparecem na biblioteca.
-    if !config.metadata.hidden_games.is_empty() {
-        report.games.retain(|game| {
-            !config
-                .metadata
-                .hidden_games
-                .iter()
-                .any(|hidden| hidden == &game.id)
-        });
-    }
-    Ok(report)
+    library_scan(&app)
 }
 
 #[tauri::command]
@@ -110,9 +98,7 @@ pub fn add_manual_folders(app: AppHandle, paths: Vec<String>) -> Result<ScanRepo
 
     config::save(&app, &config)?;
     log::info!("Pastas manuais atualizadas: {:?}", config.manual_folders);
-    let mut report = games::scan_all(&config.manual_folders);
-    crate::metadata::apply_config(&mut report.games, &config);
-    Ok(report)
+    library_scan(&app)
 }
 
 #[tauri::command]
@@ -266,9 +252,11 @@ pub async fn apply_external_artwork(
 #[tauri::command]
 pub async fn auto_apply_all_artwork(app: AppHandle) -> Result<BulkArtworkReport, String> {
     let config = config::load(&app)?;
+    // Varre tudo (inclusive ocultos, que também têm artes), mas o total
+    // mostrado na barra é o da biblioteca visível.
+    let library_total = library_scan(&app)?.games.len();
     let mut all = games::scan_all(&config.manual_folders);
     crate::metadata::apply_config(&mut all.games, &config);
-    let library_total = all.games.len();
     let targets: Vec<games::Game> = all
         .games
         .into_iter()
@@ -386,12 +374,16 @@ fn selected_games(app: &AppHandle, game_ids: &[String]) -> Result<Vec<crate::gam
 pub async fn add_games_to_steam(
     app: AppHandle,
     game_ids: Vec<String>,
+    download_artwork: Option<bool>,
 ) -> Result<crate::steam_shortcuts::SteamWriteResult, String> {
     let config = config::load(&app)?;
     let games = selected_games(&app, &game_ids)?;
     let mut downloaded = 0;
     let mut matches = Vec::new();
-    for game in &games {
+    // A busca de artes vai à internet e leva segundos; o atalho em si leva
+    // milissegundos. Por isso o botão grava o atalho primeiro e baixa as artes
+    // depois, para não parecer travado (nem falhar junto com a rede).
+    for game in games.iter().filter(|_| download_artwork.unwrap_or(false)) {
         let missing_grid = config
             .metadata
             .custom_artwork
@@ -439,11 +431,27 @@ pub fn remove_owned_steam_shortcuts(
     crate::steam_shortcuts::remove_owned(&config)
 }
 
-fn rescan_with_artwork(app: &AppHandle) -> Result<ScanReport, String> {
+/// Varredura pronta para a biblioteca: aplica as artes e remove os jogos que o
+/// usuário ocultou. Toda resposta de lista de jogos deve passar por aqui —
+/// esquecer o filtro fazia os jogos ocultos reaparecerem.
+fn library_scan(app: &AppHandle) -> Result<ScanReport, String> {
     let config = config::load(app)?;
     let mut report = games::scan_all(&config.manual_folders);
     crate::metadata::apply_config(&mut report.games, &config);
+    drop_hidden_games(&mut report.games, &config.metadata.hidden_games);
     Ok(report)
+}
+
+/// Remove da lista os jogos que o usuário ocultou.
+fn drop_hidden_games(games: &mut Vec<crate::games::Game>, hidden_games: &[String]) {
+    if hidden_games.is_empty() {
+        return;
+    }
+    games.retain(|game| !hidden_games.iter().any(|hidden| hidden == &game.id));
+}
+
+fn rescan_with_artwork(app: &AppHandle) -> Result<ScanReport, String> {
+    library_scan(app)
 }
 
 #[tauri::command]
@@ -952,4 +960,51 @@ pub async fn saves_overview(
         return Ok(entries);
     }
     crate::saves::overview(&app, &config, &report.games)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn game(id: &str) -> crate::games::Game {
+        crate::games::Game {
+            id: id.to_string(),
+            name: format!("Jogo {id}"),
+            launcher: crate::games::Launcher::Manual,
+            launcher_label: "Manual".to_string(),
+            install_path: String::new(),
+            cover_url: None,
+            executable: None,
+            external_id: None,
+            steam_app_id: None,
+            manual: true,
+            sgdb_game_id: None,
+            local_cover: None,
+            local_hero: None,
+            local_logo: None,
+            local_icon: None,
+        }
+    }
+
+    #[test]
+    fn remove_apenas_os_jogos_ocultos() {
+        let mut games = vec![game("a"), game("b"), game("c")];
+        drop_hidden_games(&mut games, &["b".to_string()]);
+        let ids: Vec<&str> = games.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "c"]);
+    }
+
+    #[test]
+    fn sem_ocultos_nao_muda_nada() {
+        let mut games = vec![game("a"), game("b")];
+        drop_hidden_games(&mut games, &[]);
+        assert_eq!(games.len(), 2);
+    }
+
+    #[test]
+    fn id_inexistente_nao_remove_ninguem() {
+        let mut games = vec![game("a")];
+        drop_hidden_games(&mut games, &["zzz".to_string()]);
+        assert_eq!(games.len(), 1);
+    }
 }

@@ -17,6 +17,11 @@
   </developer>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.3.7" date="2026-12-10">
+      <description>
+        <p>Corrige os jogos ocultos que reapareciam ao restaurar uma arte, a arte escolhida que não era exibida no menu e a lentidão ao adicionar um atalho à Steam, que agora é gravado na hora e avisa quando é preciso reiniciar a Steam.</p>
+      </description>
+    </release>
     <release version="1.3.6" date="2026-12-10">
       <description>
         <p>Corrige os atalhos adicionados à Steam, que eram gravados mas não apareciam na biblioteca. Os snapshots de save agora levam também os dados do launcher e recriam o atalho da Steam ao restaurar em outro computador. A busca de artes passa a oferecer capas da web também para jogos da Steam.</p>

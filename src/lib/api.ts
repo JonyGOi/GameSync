@@ -540,7 +540,9 @@ export async function steamShortcutStatus(): Promise<SteamStatus> {
       userId: "76561198000000000",
       shortcutsPath: "C:\\Program Files (x86)\\Steam\\userdata\\76561198000000000\\config\\shortcuts.vdf",
       shortcutCount: 14,
-      ownedCount: demoOwnedShortcuts.length
+      ownedCount: demoOwnedShortcuts.length,
+      steamRunning: false,
+      steamUptimeSeconds: null
     };
   }
   return invoke<SteamStatus>("steam_shortcut_status");
@@ -551,7 +553,10 @@ export async function listSteamShortcuts(): Promise<OwnedShortcut[]> {
   return invoke<OwnedShortcut[]>("list_steam_shortcuts");
 }
 
-export async function addGamesToSteam(gameIds: string[]): Promise<SteamWriteResult> {
+export async function addGamesToSteam(
+  gameIds: string[],
+  downloadArtwork = false
+): Promise<SteamWriteResult> {
   if (!isTauri) {
     await delay(600);
     let added = 0;
@@ -582,7 +587,7 @@ export async function addGamesToSteam(gameIds: string[]): Promise<SteamWriteResu
       compatibilityBackup: null
     };
   }
-  return invoke<SteamWriteResult>("add_games_to_steam", { gameIds });
+  return invoke<SteamWriteResult>("add_games_to_steam", { gameIds, downloadArtwork });
 }
 
 export async function removeGamesFromSteam(gameIds: string[]): Promise<SteamRemoveResult> {

@@ -643,6 +643,11 @@ pub struct SteamStatus {
     pub shortcuts_path: Option<String>,
     pub shortcut_count: usize,
     pub owned_count: usize,
+    /// A Steam está aberta: ela só lê o shortcuts.vdf ao iniciar, então os
+    /// atalhos gravados agora só aparecem depois de reiniciá-la.
+    pub steam_running: bool,
+    /// Quantos segundos a Steam está aberta (quando dá para saber).
+    pub steam_uptime_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -706,6 +711,32 @@ fn read_entries(path: &Path) -> Result<Vec<(String, BinValue)>, String> {
     parse_shortcuts(&bytes).map_err(|error| format!("shortcuts.vdf inválido: {error}"))
 }
 
+/// A Steam está rodando? Quando está, ela mantém os atalhos em memória e
+/// ignora o que for gravado no arquivo até ser reiniciada.
+fn steam_is_running() -> bool {
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq steam.exe", "/NH"])
+            .output();
+        if let Ok(output) = output {
+            let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
+            return text.contains("steam.exe");
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        // No Linux a Steam expõe o PID em ~/.steam/steam.pid.
+        dirs::home_dir()
+            .map(|home| home.join(".steam/steam.pid"))
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|pid| pid.trim().parse::<u32>().ok())
+            .flatten()
+            .is_some()
+    }
+}
+
 pub fn status(app_config: &AppConfig) -> SteamStatus {
     let Some(root) = steam_root(app_config) else {
         return SteamStatus {
@@ -715,6 +746,8 @@ pub fn status(app_config: &AppConfig) -> SteamStatus {
             shortcuts_path: None,
             shortcut_count: 0,
             owned_count: 0,
+            steam_running: steam_is_running(),
+            steam_uptime_seconds: None,
         };
     };
     let user = active_user(&root, app_config.steam.user_id.as_deref());
@@ -740,6 +773,8 @@ pub fn status(app_config: &AppConfig) -> SteamStatus {
         shortcuts_path: path.map(|path| path.display().to_string()),
         shortcut_count: entries.len(),
         owned_count: owned,
+        steam_running: steam_is_running(),
+        steam_uptime_seconds: None,
     }
 }
 

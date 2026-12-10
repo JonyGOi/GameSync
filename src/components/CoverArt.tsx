@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Game } from "../types";
 import { coverGradient, initials } from "../lib/format";
 import { artworkUrl } from "../lib/api";
@@ -10,9 +10,14 @@ interface CoverArtProps {
 }
 
 export function CoverArt({ game, className = "", eager = false }: CoverArtProps) {
-  const [failed, setFailed] = useState(false);
   const source = artworkUrl(game.localCover) ?? game.coverUrl;
-  const showImage = Boolean(source) && !failed;
+  // O erro é específico da imagem anterior: sem zerar quando a arte é trocada,
+  // o card continuava mostrando o espaço reservado depois de aplicar uma capa.
+  const [failedSource, setFailedSource] = useState<string | null>(null);
+  useEffect(() => {
+    setFailedSource(null);
+  }, [source]);
+  const showImage = Boolean(source) && failedSource !== source;
 
   return (
     <div
@@ -21,10 +26,12 @@ export function CoverArt({ game, className = "", eager = false }: CoverArtProps)
     >
       {showImage && (
         <img
+          // Força o navegador a recarregar quando a arte muda no mesmo caminho.
+          key={source ?? ""}
           src={source ?? ""}
           alt=""
           loading={eager ? "eager" : "lazy"}
-          onError={() => setFailed(true)}
+          onError={() => setFailedSource(source ?? null)}
           draggable={false}
         />
       )}

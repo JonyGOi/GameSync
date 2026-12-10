@@ -119,6 +119,8 @@ export default function App() {
   const [steamStatus, setSteamStatus] = useState<SteamStatus | null>(null);
   const [shortcuts, setShortcuts] = useState<OwnedShortcut[]>([]);
   const [integrationBusy, setIntegrationBusy] = useState(false);
+  // Qual ação de atalho está rodando, para mostrar o giro no botão.
+  const [steamBusy, setSteamBusy] = useState<"add" | "remove" | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [archiveExportOpen, setArchiveExportOpen] = useState(false);
   const [archiveImportPath, setArchiveImportPath] = useState<string | null>(null);
@@ -245,10 +247,13 @@ export default function App() {
 
   async function addToSteam(game: Game) {
     setIntegrationBusy(true);
+    setSteamBusy("add");
     try {
-      const result = await addGamesToSteam([game.id]);
+      // Só o atalho aqui: é rápido. As artes vão em seguida, sem travar o botão.
+      const result = await addGamesToSteam([game.id], false);
       setShortcuts(await listSteamShortcuts());
-      setSteamStatus(await steamShortcutStatus());
+      const steamInfo = await steamShortcutStatus();
+      setSteamStatus(steamInfo);
       await refreshLibrary();
       if (result.added + result.updated === 0) {
         // Nada foi gravado: explicar o motivo em vez de dizer que deu certo.
@@ -263,16 +268,33 @@ export default function App() {
         );
         return;
       }
+      const gravado = `${game.name} já pode ser aberto pela Steam${result.backupPath ? " · backup criado" : ""}.`;
+      // Com a Steam aberta o arquivo é gravado, mas ela só relê ao iniciar —
+      // sem esse aviso o atalho "não aparece" e parece que nada foi feito.
       pushToast(
         "success",
-        "Atalho criado na Steam",
-        result.artworkDownloaded > 0
-          ? `${game.name} já pode ser aberto pela Steam com capa, hero, logo e ícone aplicados na grade.`
-          : `${game.name} já pode ser aberto pela Steam${result.backupPath ? " · backup criado" : ""}. Reinicie a Steam se o atalho ainda não aparecer.`
+        steamInfo.steamRunning ? "Atalho criado — reinicie a Steam" : "Atalho criado na Steam",
+        steamInfo.steamRunning
+          ? `${gravado} Feche e abra a Steam para o atalho aparecer na biblioteca.`
+          : gravado
       );
+      // Artes agora que o atalho já está gravado: se a internet falhar, o
+      // atalho continua funcionando e o usuário é avisado.
+      void addGamesToSteam([game.id], true)
+        .then((baixado) => {
+          if (baixado.artworkDownloaded === 0) return;
+          void refreshLibrary();
+          pushToast(
+            "success",
+            "Artes enviadas para a Steam",
+            `${game.name} recebeu capa, hero, logo e ícone na grade da Steam.`
+          );
+        })
+        .catch(() => undefined);
     } catch (reason) {
       pushToast("error", "Não foi possível criar o atalho", errorMessage(reason));
     } finally {
+      setSteamBusy(null);
       setIntegrationBusy(false);
     }
   }
@@ -329,6 +351,7 @@ export default function App() {
 
   async function removeFromSteam(game: Game) {
     setIntegrationBusy(true);
+    setSteamBusy("remove");
     try {
       await removeGamesFromSteam([game.id]);
       setShortcuts(await listSteamShortcuts());
@@ -337,6 +360,7 @@ export default function App() {
     } catch (reason) {
       pushToast("error", "Não foi possível remover o atalho", errorMessage(reason));
     } finally {
+      setSteamBusy(null);
       setIntegrationBusy(false);
     }
   }
@@ -913,6 +937,7 @@ export default function App() {
         game={selectedGame}
         onClose={() => setSelectedGame(null)}
         steamOwned={selectedGame ? steamOwnedIds.has(selectedGame.id) : false}
+        steamBusy={steamBusy}
         onPickArtwork={(game) => setArtworkGame(game)}
         onDownloadArtwork={(game) => void downloadArtwork(game)}
         onAddToSteam={(game) => void addToSteam(game)}

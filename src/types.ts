@@ -227,6 +227,9 @@ export interface SteamStatus {
   shortcutsPath: string | null;
   shortcutCount: number;
   ownedCount: number;
+  /** A Steam está aberta: ela só lê os atalhos ao iniciar. */
+  steamRunning: boolean;
+  steamUptimeSeconds: number | null;
 }
 
 export interface OwnedShortcut {

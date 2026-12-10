@@ -351,6 +351,11 @@ select:focus-visible,
 .spin { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* Botão ocupado (ex.: gravando o atalho da Steam). */
+.button[aria-busy="true"] {
+  cursor: progress;
+}
+
 /* ---------- Library header ---------- */
 
 .library-page { width: 100%; }

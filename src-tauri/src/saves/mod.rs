@@ -821,7 +821,7 @@ pub async fn download_manifest(
         .timeout(std::time::Duration::from_secs(90))
         .header(
             "User-Agent",
-            "GameSync/1.3.6 (+https://github.com/JonyGOi/GameSync)",
+            "GameSync/1.3.7 (+https://github.com/JonyGOi/GameSync)",
         )
         .send()
         .await
