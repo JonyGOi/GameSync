@@ -1282,22 +1282,22 @@ pub async fn search_sources(
         }
     }
 
-    // Sites especializados (via Bing) só aparecem quando a busca padrão não
-    // trouxe a capa certa: evita confundir "Fall Guys" com "Family Guy".
+    // Sites especializados (via Bing). Quando a busca padrão acha a capa
+    // certa fica em segundo plano (nota baixa), mas continua disponível: jogos
+    // da Steam às vezes têm capa fraca ou sem versão na horizontal, e a
+    // escolha manual precisa poder buscar na web.
     let has_strong = scored.iter().any(|(score, _)| *score >= 840);
-    if !has_strong {
-        scored.push((
-            780,
-            ArtworkSourceMatch {
-                source: "Imagens".to_string(),
-                external_id: format!("{term} cover art"),
-                name: format!("{term} (capas da web)"),
-                subtitle: Some("Sites de capas · via Bing Imagens".to_string()),
-                thumb: None,
-                verified: false,
-            },
-        ));
-    }
+    scored.push((
+        if has_strong { 780 } else { 850 },
+        ArtworkSourceMatch {
+            source: "Imagens".to_string(),
+            external_id: format!("{term} cover art"),
+            name: format!("{term} (capas da web)"),
+            subtitle: Some("Sites de capas · via Bing Imagens".to_string()),
+            thumb: None,
+            verified: false,
+        },
+    ));
 
     scored.sort_by(|left, right| {
         right

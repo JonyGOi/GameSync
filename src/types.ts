@@ -241,6 +241,8 @@ export interface SteamWriteResult {
   added: number;
   updated: number;
   skipped: number;
+  noExecutable: string[];
+  alreadySteam: string[];
   shortcutsPath: string;
   backupPath: string | null;
   artworkCopied: string[];
@@ -371,11 +373,42 @@ export interface GameSaves {
   protonPrefix: string | null;
 }
 
+export interface LauncherOutcome {
+  launcher: string;
+  shortcutRestored: boolean;
+  notes: string[];
+  fixed: string[];
+}
+
 export interface RestoreReport {
   files: number;
   bytes: number;
   versionId: string;
   backupVersion: SaveVersion | null;
+  /** Dados do launcher reaplicados nesta máquina, quando houve mudança. */
+  launcher: LauncherOutcome | null;
+}
+
+export interface SteamShortcutState {
+  shortcutAppId: number | null;
+  steamAppId: number | null;
+  appName: string;
+  executable: string | null;
+  launchOptions: string;
+  proton: boolean;
+}
+
+export interface LauncherManifest {
+  schemaVersion: number;
+  launcher: string;
+  launcherLabel: string;
+  externalId: string | null;
+  steamAppId: number | null;
+  installPath: string | null;
+  executable: string | null;
+  appName: string;
+  steam: SteamShortcutState | null;
+  extra: Record<string, string>;
 }
 
 export interface ManifestStatus {

@@ -144,7 +144,18 @@ export function SaveManager({ game, config, onClose, onConfig, onNotify, onOpenS
       const result = await restoreSaveSnapshot(game.id, version.id, selectedIds);
       await load();
       const backup = result.backupVersion ? " · backup criado" : "";
-      onNotify("success", "Saves restaurados", `${pluralize(result.files, "arquivo restaurado", "arquivos restaurados")}${backup}`);
+      const launcher = result.launcher;
+      let detalhe = "";
+      if (launcher) {
+        if (launcher.shortcutRestored) {
+          detalhe = " · atalho da Steam recriado";
+        }
+        const avisos = launcher.notes.filter((nota) => !nota.includes("já estava igual"));
+        if (avisos.length > 0) {
+          detalhe += ` · launcher: ${avisos.join("; ")}`;
+        }
+      }
+      onNotify("success", "Saves restaurados", `${pluralize(result.files, "arquivo restaurado", "arquivos restaurados")}${backup}${detalhe}`);
     } catch (reason) {
       onNotify("error", "Não foi possível restaurar", String(reason));
     } finally {

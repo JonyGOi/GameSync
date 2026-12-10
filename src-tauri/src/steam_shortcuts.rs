@@ -231,9 +231,17 @@ fn escape_option_path(path: &str) -> String {
     path.replace('\'', "\\'")
 }
 
+/// Procura o executável do jogo, tentando o caminho salvo e depois a pasta de
+/// instalação deste computador (o caminho pode ter mudado entre máquinas).
+pub fn locate_executable(game: &Game) -> Option<PathBuf> {
+    find_executable(game, !cfg!(windows))
+}
+
 fn find_executable(game: &Game, allow_proton: bool) -> Option<PathBuf> {
     if let Some(executable) = &game.executable {
-        let candidate = PathBuf::from(executable);
+        // O scanner às vezes mistura "" e "/"; a Steam só entende um padrão.
+        let normalized = executable.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let candidate = PathBuf::from(normalized);
         let resolved = if candidate.is_absolute() {
             candidate
         } else {
@@ -565,8 +573,20 @@ fn shortcut_entry(
     steam_root: &Path,
     config: &AppConfig,
 ) -> (String, BinValue) {
+    // A Steam só aceita StartDir terminado em separador; sem isso o atalho é
+    // gravado no arquivo mas não aparece nem abre na biblioteca.
     let exe = executable.display().to_string();
-    let start_dir = game.install_path.clone();
+    let mut start_dir = if game.install_path.trim().is_empty() {
+        executable
+            .parent()
+            .map(|parent| parent.display().to_string())
+            .unwrap_or_default()
+    } else {
+        game.install_path.clone()
+    };
+    if !start_dir.is_empty() && !start_dir.ends_with('\\') && !start_dir.ends_with('/') {
+        start_dir.push('\\');
+    }
     let launch_options = if proton {
         let compat = steam_root
             .join("steamapps")
@@ -641,6 +661,10 @@ pub struct SteamWriteResult {
     pub added: usize,
     pub updated: usize,
     pub skipped: usize,
+    /// Jogos sem executável localizado: não dá para criar atalho.
+    pub no_executable: Vec<String>,
+    /// Jogos que já pertencem à Steam e não precisam de atalho.
+    pub already_steam: Vec<String>,
     pub shortcuts_path: String,
     pub backup_path: Option<String>,
     pub artwork_copied: Vec<String>,
@@ -741,6 +765,125 @@ pub fn list_owned(app_config: &AppConfig) -> Result<Vec<OwnedShortcut>, String> 
         .collect())
 }
 
+/// Lê o estado do atalho que já existe para o jogo (se houver).
+pub fn shortcut_state_for(
+    _app: &tauri::AppHandle,
+    app_config: &AppConfig,
+    game: &Game,
+) -> Option<crate::saves::launcher::SteamShortcutState> {
+    let (_, _, path) = context(app_config).ok()?;
+    let entries = read_entries(&path).ok()?;
+    let marker = marker(game);
+    let entry = entries.iter().find(|entry| {
+        entry_string(entry, "DevkitGameID").as_deref() == Some(marker.as_str())
+    })?;
+    Some(crate::saves::launcher::SteamShortcutState {
+        shortcut_app_id: entry_int(entry, "appid"),
+        steam_app_id: game.steam_app_id,
+        app_name: entry_string(entry, "AppName").unwrap_or_else(|| game.name.clone()),
+        executable: entry_string(entry, "Exe"),
+        launch_options: entry_string(entry, "LaunchOptions").unwrap_or_default(),
+        proton: entry_string(entry, "LaunchOptions")
+            .is_some_and(|options| options.contains("STEAM_COMPAT_DATA_PATH")),
+    })
+}
+
+/// Reaplica na Steam deste computador o atalho descrito nos dados do
+/// launcher de uma versão. Devolve `true` quando gravou algo.
+pub fn restore_shortcut(
+    app_config: &AppConfig,
+    state: &crate::saves::launcher::SteamShortcutState,
+    executable: &Path,
+    start_dir: &str,
+) -> Result<bool, String> {
+    let (root, _, path) = context(app_config)?;
+    if !executable.is_file() {
+        return Err(format!(
+            "O executável {} não existe neste computador.",
+            executable.display()
+        ));
+    }
+    let mut entries = read_entries(&path)?;
+    let appid = state
+        .shortcut_app_id
+        .unwrap_or_else(|| signed_app_id(&executable.display().to_string(), &state.app_name));
+    let mut start_dir = start_dir.to_string();
+    if !start_dir.is_empty() && !start_dir.ends_with('\\') && !start_dir.ends_with('/') {
+        start_dir.push('\\');
+    }
+    let exe = executable.display().to_string();
+    let shortcut = BinValue::Map(vec![
+        ("appid".to_string(), BinValue::Int(appid)),
+        (
+            "AppName".to_string(),
+            BinValue::String(state.app_name.clone()),
+        ),
+        ("Exe".to_string(), BinValue::String(exe.clone())),
+        ("StartDir".to_string(), BinValue::String(start_dir)),
+        ("icon".to_string(), BinValue::String(exe)),
+        ("ShortcutPath".to_string(), BinValue::String(String::new())),
+        (
+            "LaunchOptions".to_string(),
+            BinValue::String(state.launch_options.clone()),
+        ),
+        ("IsHidden".to_string(), BinValue::Int(0)),
+        ("AllowDesktopConfig".to_string(), BinValue::Int(1)),
+        ("AllowOverlay".to_string(), BinValue::Int(1)),
+        ("OpenVR".to_string(), BinValue::Int(0)),
+        ("Devkit".to_string(), BinValue::Int(0)),
+        (
+            "DevkitGameID".to_string(),
+            BinValue::String(format!("{MARKER}{}", state.app_name)),
+        ),
+        ("DevkitOverrideAppID".to_string(), BinValue::Int(0)),
+        ("LastPlayTime".to_string(), BinValue::UInt64(0)),
+        ("FlatpakAppID".to_string(), BinValue::String(String::new())),
+        (
+            "tags".to_string(),
+            BinValue::Map(vec![(
+                "0".to_string(),
+                BinValue::String("gamesync".to_string()),
+            )]),
+        ),
+    ]);
+    let existing = entries.iter().position(|entry| {
+        entry_int(entry, "appid") == Some(appid)
+            && entry_string(entry, "AppName")
+                .is_some_and(|name| name.eq_ignore_ascii_case(&state.app_name))
+    });
+    match existing {
+        Some(index) => entries[index].1 = shortcut,
+        None => entries.push((entries.len().to_string(), shortcut)),
+    }
+    let _ = root;
+    if app_config.steam.backup_before_write {
+        let _ = backup_file(&path);
+    }
+    atomic_write(&path, &serialize_shortcuts(&entries)?)?;
+    log::info!(
+        "Atalho da Steam de {} recriado a partir dos dados do launcher.",
+        state.app_name
+    );
+    Ok(true)
+}
+
+/// Remove o atalho criado pelo GameSync para este jogo, se existir.
+pub fn remove_shortcut_for_game(app_config: &AppConfig, game_id: &str) -> Result<bool, String> {
+    let (_, _, path) = context(app_config)?;
+    let mut entries = read_entries(&path)?;
+    let before = entries.len();
+    let marker = format!("{MARKER}{game_id}");
+    entries.retain(|entry| entry_string(entry, "DevkitGameID").as_deref() != Some(marker.as_str()));
+    if entries.len() == before {
+        return Ok(false);
+    }
+    if app_config.steam.backup_before_write {
+        let _ = backup_file(&path);
+    }
+    atomic_write(&path, &serialize_shortcuts(&entries)?)?;
+    Ok(true)
+}
+
 pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteResult, String> {
     if games.is_empty() {
         return Err("Nenhum jogo foi selecionado.".to_string());
@@ -755,11 +898,14 @@ pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteRes
     let mut added = 0;
     let mut updated = 0;
     let mut skipped = 0;
+    let mut no_executable: Vec<String> = Vec::new();
+    let mut already_steam: Vec<String> = Vec::new();
     let mut artwork_copied = Vec::new();
     let mut compatibility_backup = None;
     for game in games {
         if game.launcher == Launcher::Steam {
             skipped += 1;
+            already_steam.push(game.name.clone());
             continue;
         }
         let proton = !cfg!(windows) && app_config.steam.proton_enabled;
@@ -769,6 +915,7 @@ pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteRes
                 game.name
             );
             skipped += 1;
+            no_executable.push(game.name.clone());
             continue;
         };
         let appid = signed_app_id(&executable.display().to_string(), &game.name);
@@ -817,6 +964,8 @@ pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteRes
         added,
         updated,
         skipped,
+        no_executable,
+        already_steam,
         shortcuts_path: path.display().to_string(),
         backup_path: backup_path.map(|path| path.display().to_string()),
         artwork_copied,

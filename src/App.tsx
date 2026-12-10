@@ -250,14 +250,25 @@ export default function App() {
       setShortcuts(await listSteamShortcuts());
       setSteamStatus(await steamShortcutStatus());
       await refreshLibrary();
+      if (result.added + result.updated === 0) {
+        // Nada foi gravado: explicar o motivo em vez de dizer que deu certo.
+        pushToast(
+          "info",
+          "Nenhum atalho foi criado",
+          result.noExecutable.length > 0
+            ? `Não foi possível localizar o executável de ${result.noExecutable.join(", ")}.`
+            : result.alreadySteam.length > 0
+              ? "O jogo já está na Steam."
+              : "Nenhum jogo pôde ser adicionado."
+        );
+        return;
+      }
       pushToast(
         "success",
         "Atalho criado na Steam",
-        result.skipped > 0
-          ? "O executável não foi localizado, então o atalho foi ignorado."
-          : result.artworkDownloaded > 0
-            ? `${game.name} já pode ser aberto pela Steam com capa, hero, logo e ícone aplicados na grade.`
-            : `${game.name} já pode ser aberto pela Steam${result.backupPath ? " · backup criado" : ""}.`
+        result.artworkDownloaded > 0
+          ? `${game.name} já pode ser aberto pela Steam com capa, hero, logo e ícone aplicados na grade.`
+          : `${game.name} já pode ser aberto pela Steam${result.backupPath ? " · backup criado" : ""}. Reinicie a Steam se o atalho ainda não aparecer.`
       );
     } catch (reason) {
       pushToast("error", "Não foi possível criar o atalho", errorMessage(reason));

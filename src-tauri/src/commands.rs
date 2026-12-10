@@ -573,6 +573,22 @@ pub fn restore_save_snapshot(
     crate::saves::restore_snapshot(&app, &config, &game, &version_id, &location_ids)
 }
 
+/// Mostra os dados de launcher guardados em uma versão (versões antigas não
+/// têm o arquivo e devolvem vazio).
+#[tauri::command]
+pub fn save_version_launcher(
+    app: AppHandle,
+    game_id: String,
+    version_id: String,
+) -> Result<Option<crate::saves::launcher::LauncherManifest>, String> {
+    let game = game_by_id(&app, &game_id)?;
+    let dir = crate::saves::versions_root(&app)?.join(&version_id);
+    Ok(crate::saves::launcher::read(&dir).map(|mut manifest| {
+        manifest.app_name = game.name;
+        manifest
+    }))
+}
+
 #[tauri::command]
 pub fn delete_save_version(app: AppHandle, version_id: String) -> Result<(), String> {
     crate::saves::delete_version(&app, &version_id)

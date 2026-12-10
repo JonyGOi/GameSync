@@ -1,3 +1,4 @@
+pub mod launcher;
 pub mod ludusavi;
 pub mod rclone;
 
@@ -88,6 +89,20 @@ pub struct RestoreReport {
     pub bytes: u64,
     pub version_id: String,
     pub backup_version: Option<SaveVersion>,
+    /// Dados do launcher reaplicados nesta máquina, quando houve alguma mudança.
+    pub launcher: Option<LauncherOutcome>,
+}
+
+/// O que os dados do launcher fizeram ao restaurar em outro computador.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherOutcome {
+    pub launcher: String,
+    pub shortcut_restored: bool,
+    /// Diferenças encontradas e problemas, em texto para o usuário.
+    pub notes: Vec<String>,
+    /// O que foi ajustado com sucesso.
+    pub fixed: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -469,6 +484,12 @@ pub fn create_snapshot(
         .map_err(|error| format!("Não foi possível serializar o snapshot: {error}"))?;
     fs::write(version_dir.join("snapshot.json"), contents)
         .map_err(|error| format!("Não foi possível gravar o snapshot: {error}"))?;
+    // Dados do launcher: sem eles o snapshot só serve no computador que o criou.
+    let shortcut = crate::steam_shortcuts::shortcut_state_for(app, config, game);
+    let manifest = launcher::from_game(game, shortcut.as_ref());
+    if let Err(error) = launcher::write(&version_dir, &manifest) {
+        log::warn!("Snapshot sem dados de launcher: {error}");
+    }
     let mut index = load_index(app)?;
     index.versions.push(version.clone());
     save_index(app, &index)?;
@@ -480,6 +501,73 @@ pub fn create_snapshot(
         version.bytes
     );
     Ok(version)
+}
+
+/// Reaplica os dados do launcher guardados na versão: garante o atalho na
+/// Steam e corrige o que difere entre este computador e o que criou o save.
+fn apply_launcher_data(
+    app: &AppHandle,
+    config: &AppConfig,
+    game: &Game,
+    version_id: &str,
+) -> Option<LauncherOutcome> {
+    let version_dir = versions_root(app).ok()?.join(version_id);
+    let manifest = launcher::read(&version_dir)?;
+    let mut notes = launcher::differences(&manifest, game);
+    let mut fixed = Vec::new();
+    let mut shortcut_restored = false;
+    if let Some(state) = &manifest.steam {
+        match crate::steam_shortcuts::shortcut_state_for(app, config, game) {
+            Some(current) if &current == state => {
+                notes.push("atalho da Steam já estava igual".to_string());
+            }
+            _ => {
+                let target = game
+                    .executable
+                    .as_ref()
+                    .map(|path| {
+                        let normalized = path.replace('/', std::path::MAIN_SEPARATOR_STR);
+                        let candidate = PathBuf::from(&normalized);
+                        if candidate.is_absolute() {
+                            candidate
+                        } else {
+                            Path::new(&game.install_path).join(candidate)
+                        }
+                    })
+                    .filter(|path| path.is_file())
+                    // O caminho gravado em outro computador pode não existir
+                    // aqui; nesse caso procura o executável na pasta local.
+                    .or_else(|| crate::steam_shortcuts::locate_executable(game));
+                match target {
+                    Some(executable) => match crate::steam_shortcuts::restore_shortcut(
+                        config,
+                        state,
+                        &executable,
+                        &game.install_path,
+                    ) {
+                        Ok(true) => {
+                            shortcut_restored = true;
+                            fixed.push(format!("atalho da Steam recriado ({})", state.app_name));
+                        }
+                        Ok(false) => {}
+                        Err(error) => notes.push(format!("não foi possível recriar o atalho: {error}")),
+                    },
+                    None => notes.push(
+                        "executável do jogo não encontrado para recriar o atalho".to_string(),
+                    ),
+                }
+            }
+        }
+    }
+    if notes.iter().all(|note| !note.contains("->")) && fixed.is_empty() {
+        return None;
+    }
+    Some(LauncherOutcome {
+        launcher: manifest.launcher_label.clone(),
+        shortcut_restored,
+        notes,
+        fixed,
+    })
 }
 
 fn load_snapshot(app: &AppHandle, version_id: &str) -> Result<SnapshotRecord, String> {
@@ -580,17 +668,32 @@ pub fn restore_snapshot(
         "Versão {version_id} restaurada para {} ({files} arquivos)",
         game.name
     );
+    let launcher = apply_launcher_data(app, config, game, version_id);
     Ok(RestoreReport {
         files,
         bytes,
         version_id: version_id.to_string(),
         backup_version,
+        launcher,
     })
 }
 
 pub fn delete_version(app: &AppHandle, version_id: &str) -> Result<(), String> {
     validate_version_id(version_id)?;
+    // Se esta era a última versão do jogo, o atalho criado pelo GameSync perde
+    // o sentido e é removido da Steam.
     let mut index = load_index(app)?;
+    let removing_game = index
+        .versions
+        .iter()
+        .find(|version| version.id == version_id)
+        .map(|version| version.game_id.clone())
+        .filter(|game_id| {
+            !index
+                .versions
+                .iter()
+                .any(|version| &version.game_id == game_id && version.id != version_id)
+        });
     let before = index.versions.len();
     index.versions.retain(|version| version.id != version_id);
     if index.versions.len() == before {
@@ -601,6 +704,15 @@ pub fn delete_version(app: &AppHandle, version_id: &str) -> Result<(), String> {
     if directory.exists() {
         fs::remove_dir_all(&directory)
             .map_err(|error| format!("Não foi possível apagar a versão: {error}"))?;
+    }
+    if let Some(game_id) = removing_game {
+        if let Ok(config) = config::load(app) {
+            match crate::steam_shortcuts::remove_shortcut_for_game(&config, &game_id) {
+                Ok(true) => log::info!("Atalho da Steam removido junto com o último save."),
+                Ok(false) => {}
+                Err(error) => log::warn!("Não foi possível remover o atalho da Steam: {error}"),
+            }
+        }
     }
     Ok(())
 }
@@ -709,7 +821,7 @@ pub async fn download_manifest(
         .timeout(std::time::Duration::from_secs(90))
         .header(
             "User-Agent",
-            "GameSync/1.3.5 (+https://github.com/JonyGOi/GameSync)",
+            "GameSync/1.3.6 (+https://github.com/JonyGOi/GameSync)",
         )
         .send()
         .await

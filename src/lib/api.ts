@@ -23,6 +23,7 @@ import type {
   ManifestStatus,
   MetadataConfig,
   OwnedShortcut,
+  LauncherManifest,
   RestoreReport,
   SaveLocation,
   SaveVersion,
@@ -571,6 +572,8 @@ export async function addGamesToSteam(gameIds: string[]): Promise<SteamWriteResu
       added,
       updated: 0,
       skipped: gameIds.length - added,
+      noExecutable: [],
+      alreadySteam: [],
       shortcutsPath: "shortcuts.vdf (demonstração)",
       backupPath: null,
       artworkCopied: [],
@@ -744,6 +747,11 @@ export async function createSaveSnapshot(
   return invoke<SaveVersion>("create_save_snapshot", { gameId, locationIds, label });
 }
 
+export async function saveVersionLauncher(gameId: string, versionId: string): Promise<LauncherManifest | null> {
+  if (!isTauri) return null;
+  return invoke<LauncherManifest | null>("save_version_launcher", { gameId, versionId });
+}
+
 export async function restoreSaveSnapshot(
   gameId: string,
   versionId: string,
@@ -758,7 +766,8 @@ export async function restoreSaveSnapshot(
       files: version.fileCount,
       bytes: version.bytes,
       versionId,
-      backupVersion: null
+      backupVersion: null,
+      launcher: null
     };
   }
   return invoke<RestoreReport>("restore_save_snapshot", { gameId, versionId, locationIds });

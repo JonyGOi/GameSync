@@ -88,6 +88,7 @@ pub fn run() {
             commands::create_save_snapshot,
             commands::restore_save_snapshot,
             commands::delete_save_version,
+        commands::save_version_launcher,
             commands::add_custom_save_location,
             commands::remove_custom_save_location,
             commands::set_save_location_enabled,
