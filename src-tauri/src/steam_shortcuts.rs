@@ -1025,46 +1025,6 @@ fn remove_duplicate_marker(
         .collect()
 }
 
-/// Junta atalhos do GameSync que apontam para o mesmo executável.
-///
-/// Versões antigas gravavam o marcador como `gamesync:<nome do jogo>`; hoje é
-/// `gamesync:<id estável>`. Como o marcador mudou, o mesmo jogo ficou duas
-/// vezes na Steam (`Fortnite`, `Forza Horizon 2`). O executável é a chave
-/// confiável, e fica a última entrada — a mais recente, já com o nome amigável
-/// em vez do nome do pacote do Xbox.
-fn unify_marked_entries(entries: Vec<(String, BinValue)>) -> Vec<(String, BinValue)> {
-    let total = entries.len();
-    // Índice da última entrada de cada executável (normalizado).
-    let mut last_by_exe: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
-    let mut normalized: Vec<Option<String>> = Vec::with_capacity(total);
-    for (index, entry) in entries.iter().enumerate() {
-        let key = entry_string(entry, "Exe").map(|exe| {
-            exe.replace('/', std::path::MAIN_SEPARATOR_STR)
-                .to_lowercase()
-        });
-        if let Some(key) = key.as_ref().filter(|key| !key.is_empty()) {
-            last_by_exe.insert(key.clone(), index);
-        }
-        normalized.push(key);
-    }
-    let mut kept: Vec<(String, BinValue)> = Vec::with_capacity(total);
-    for (index, entry) in entries.into_iter().enumerate() {
-        let is_older_duplicate = normalized[index]
-            .as_ref()
-            .and_then(|key| last_by_exe.get(key))
-            .is_some_and(|last| *last != index);
-        if is_older_duplicate {
-            continue;
-        }
-        kept.push(entry);
-    }
-    kept.into_iter()
-        .enumerate()
-        .map(|(index, (_, value))| (index.to_string(), value))
-        .collect()
-}
-
 pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteResult, String> {
     if games.is_empty() {
         return Err("Nenhum jogo foi selecionado.".to_string());
@@ -1154,15 +1114,11 @@ pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteRes
             });
         }
     }
-    // Limpeza geral: qualquer jogo do GameSync repetido no arquivo é unificado,
-    // mesmo os que não foram mexidos nesta chamada (sobra de versões antigas).
-    let before = entries.len();
-    entries = unify_marked_entries(entries);
-    let deduplicated = before.saturating_sub(entries.len());
-    if added + updated > 0 || deduplicated > 0 {
-        if deduplicated > 0 {
-            log::info!("Atalhos Steam duplicados removidos: {deduplicated}.");
-        }
+    // Nada de limpeza global aqui. Ela apagava entradas que o usuário ainda vê
+    // na Steam (os atalhos antigos duplicados) sempre que outro jogo era
+    // gravado, e isso parecia "o atalho não vai". Duplicado só é resolvido
+    // quando o próprio jogo é adicionado de novo, em `remove_duplicate_*`.
+    if added + updated > 0 {
         let bytes = serialize_shortcuts(&entries)?;
         atomic_write(&path, &bytes)?;
         log::info!(
@@ -1484,36 +1440,39 @@ mod tests {
     }
 
     #[test]
-    fn limpeza_NUNCA_apaga_atalhos_de_jogos_diferentes() {
-        // Reproduz o desastre de 11/12: sete atalhos legítimos foram apagados
-        // de uma vez. A limpeza de duplicados não pode remover nada aqui.
-        let nomes = [
-            "Fall Guys",
-            "Fortnite",
-            "Grand Theft Auto V Enhanced",
-            "Grand Theft Auto San Andreas",
-            "Smm2recomp",
-            "Scam With Your Friends",
-            "Forza Horizon 2",
-        ];
-        let entries: Vec<(String, BinValue)> = nomes
-            .iter()
-            .enumerate()
-            .map(|(i, nome)| {
-                let exe = format!("{}\\{}\\{}.exe", r"D:\Games", nome, nome.replace(' ', ""));
-                (i.to_string(), shortcut_with_marker(nome, &exe, &format!("gamesync:{:016x}", i * 7919)))
-            })
-            .collect();
+    fn limpeza_de_um_jogo_nao_toca_nos_outros() {
+        // As limpezas por jogo só podem mexer nas entradas daquele jogo.
+        let entries: Vec<(String, BinValue)> = [
+            ("Fall Guys", "gamesync:4bc48cf99746ab7a8d63"),
+            ("Fortnite", "gamesync:Fortnite"),
+            ("Grand Theft Auto V Enhanced", "gamesync:2ed68ccb307fa7dd876d"),
+            ("Smm2recomp", "gamesync:ac9fd3ab917fc7cfb729"),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, (nome, marca))| {
+            (
+                i.to_string(),
+                shortcut_with_marker(nome, &format!(r"D:\J\{i}.exe"), marca),
+            )
+        })
+        .collect();
         let total = entries.len();
-        // Todas as limpezas do caminho de gravação, em sequência.
-        let mut atual = unify_marked_entries(entries);
-        assert_eq!(atual.len(), total, "unify_marked_entries apagou atalhos de outros jogos");
-        atual = remove_duplicate_marker(atual.clone(), "gamesync:00000000000abcde", 0)
-            .into_iter()
-            .collect();
-        assert_eq!(atual.len(), total, "remove_duplicate_marker apagou atalhos de outros jogos");
+        // Marcador e executável de um jogo que NÃO está no arquivo.
+        let depois = remove_duplicate_marker(entries.clone(), "gamesync:00000000000abcde", 0);
+        assert_eq!(
+            depois.len(),
+            total,
+            "remove_duplicate_marker apagou atalhos de outros jogos"
+        );
+        let depois = remove_duplicate_entries(depois, r"d:\j\999.exe", 0);
+        assert_eq!(
+            depois.len(),
+            total,
+            "remove_duplicate_entries apagou atalhos de outros jogos"
+        );
         // As chaves continuam sequenciais, senão a Steam descarta as entradas.
-        for (i, (chave, _)) in atual.iter().enumerate() {
+        for (i, (chave, _)) in depois.iter().enumerate() {
             assert_eq!(chave, &i.to_string(), "chave fora de sequência: {chave}");
         }
     }
@@ -1530,27 +1489,32 @@ mod tests {
     }
 
     #[test]
-    fn unifica_atalhos_repetidos_do_mesmo_jogo() {
-        let mut a = shortcut_with("Fortnite", r"D:\Epic\Fortnite.exe");
-        let mut b = shortcut_with("Fortnite", r"D:\Epic\Fortnite.exe");
-        let outro = shortcut_with("Outro Jogo", r"D:\Outro\outro.exe");
-        for entry in [&mut a, &mut b] {
-            if let BinValue::Map(fields) = entry {
-                fields.push((
-                    "DevkitGameID".to_string(),
-                    BinValue::String("gamesync:abc".to_string()),
-                ));
-            }
-        }
+    fn duplicado_do_proprio_jogo_e_resolvido_sem_tocar_nos_outros() {
+        // O duplicado antigo (marcador por nome) do MESMO executável sai
+        // quando o jogo é adicionado de novo, e só ele.
+        let exe = r"D:\Epic\Fortnite\Fortnite.exe";
+        let antigo = shortcut_with_marker("Fortnite", exe, "gamesync:Fortnite");
+        let novo = shortcut_with_marker("Fortnite", exe, "gamesync:f9467ece17474d50d954");
+        let outro = shortcut_with_marker("Outro Jogo", r"D:\Outro\outro.exe", "gamesync:abc");
         let entries = vec![
-            ("0".to_string(), a),
-            ("1".to_string(), b),
-            ("2".to_string(), outro),
+            ("0".to_string(), antigo),
+            ("1".to_string(), outro),
+            ("2".to_string(), novo),
         ];
-        let result = unify_marked_entries(entries);
-        assert_eq!(result.len(), 2, "o Fortnite repetido deveria sobrar uma vez");
+        let chave = exe.replace('/', std::path::MAIN_SEPARATOR_STR).to_lowercase();
+        let result = remove_duplicate_entries(entries, &chave, 2);
+        assert_eq!(result.len(), 2, "o Fortnite antigo deveria sair");
+        // A entrada do outro jogo continua intacta, e as chaves em sequência.
         assert_eq!(result[0].0, "0");
+        assert_eq!(
+            entry_string(&result[0], "AppName").as_deref(),
+            Some("Outro Jogo")
+        );
         assert_eq!(result[1].0, "1");
+        assert_eq!(
+            entry_string(&result[1], "AppName").as_deref(),
+            Some("Fortnite")
+        );
     }
 
     fn shortcut_with(name: &str, exe: &str) -> BinValue {
