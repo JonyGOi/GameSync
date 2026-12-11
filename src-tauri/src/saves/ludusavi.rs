@@ -297,14 +297,45 @@ fn xbox_emulator_titles(game: &Game, title_id: &str) -> Option<String> {
         .map(|path| path.display().to_string())
 }
 
-pub fn load_manifest(path: &Path) -> Result<Manifest, String> {
+static MANIFEST_CACHE: std::sync::Mutex<Option<(PathBuf, u64, std::sync::Arc<Manifest>)>> =
+    std::sync::Mutex::new(None);
+
+/// Devolve o manifesto já interpretado. O `Arc` evita copiar o mapa de 21 mil
+/// jogos a cada consulta (a cópia custava ~12 ms por jogo).
+pub fn load_manifest_cached(path: &Path) -> Result<std::sync::Arc<Manifest>, String> {
+    let stamp = std::fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_secs())
+        .unwrap_or(0);
+    if let Ok(cache) = MANIFEST_CACHE.lock() {
+        if let Some((cached_path, cached_stamp, manifest)) = cache.as_ref() {
+            if cached_path == path && *cached_stamp == stamp {
+                return Ok(std::sync::Arc::clone(manifest));
+            }
+        }
+    }
     let contents = std::fs::read_to_string(path).map_err(|error| {
         format!(
             "Não foi possível ler o manifesto em {}: {error}",
             path.display()
         )
     })?;
-    Manifest::parse(&contents)
+    let manifest = std::sync::Arc::new(Manifest::parse(&contents)?);
+    if let Ok(mut cache) = MANIFEST_CACHE.lock() {
+        *cache = Some((path.to_path_buf(), stamp, std::sync::Arc::clone(&manifest)));
+    }
+    Ok(manifest)
+}
+
+pub fn load_manifest(path: &Path) -> Result<Manifest, String> {
+    // O Manifesto Ludusavi tem ~17 MB e mais de 20 mil jogos: interpretar isso
+    // leva cerca de 0,8 s. Como cada jogo da biblioteca consulta o manifesto, o
+    // backup completo relia e reinterpretava o arquivo inteiro ~24 vezes
+    // (quase 20 segundos de CPU travando a janela). Aqui ele é lido uma vez e
+    // reaproveitado enquanto o arquivo não mudar.
+    load_manifest_cached(path).map(|manifest| (*manifest).clone())
 }
 
 pub fn context_for(game: &Game) -> PathContext {
@@ -526,6 +557,32 @@ mod tests {
             steam_user: "76561198000000000".to_string(),
             proton_prefix: Some(PathBuf::from("/tmp/pfx")),
         }
+    }
+
+    #[test]
+    fn manifesto_em_cache_evita_releitura() {
+        let path = Path::new(r"C:\Users\Jony\Downloads\GameSync-data\cache\ludusavi\manifest.yaml");
+        if !path.exists() {
+            eprintln!("manifesto ausente; teste de cache ignorado.");
+            return;
+        }
+        // A primeira leitura paga o custo de interpretar ~17 MB.
+        let start = std::time::Instant::now();
+        let first = load_manifest_cached(path).expect("primeira leitura");
+        let cold = start.elapsed();
+        // As seguintes só compartilham o manifesto já interpretado: o backup
+        // consulta uma vez por jogo, e sem cache isso levava ~19s para 24 jogos.
+        let start = std::time::Instant::now();
+        for _ in 0..24 {
+            let again = load_manifest_cached(path).expect("leitura em cache");
+            assert_eq!(again.game_count(), first.game_count());
+        }
+        let warm = start.elapsed();
+        println!("frio={cold:?} 24_em_cache={warm:?}");
+        assert!(
+            warm * 10 < cold,
+            "o cache deveria ser bem mais rápido que reinterpretar o manifesto"
+        );
     }
 
     #[test]

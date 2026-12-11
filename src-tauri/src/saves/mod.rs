@@ -226,7 +226,7 @@ pub fn discover_locations(
     let manifest_status;
     let mut manifest_hint: Option<String> = None;
     if manifest_path.exists() {
-        match ludusavi::load_manifest(&manifest_path) {
+        match ludusavi::load_manifest_cached(&manifest_path) {
             Ok(manifest) => {
                 if let Some((name, patterns)) = manifest.find(&game.name) {
                     manifest_game = Some(name.to_string());

@@ -646,19 +646,24 @@ pub fn upload_version(
     if !config.enabled {
         return Err("Ative a sincronização na nuvem nas configurações.".to_string());
     }
-    let remote_versions = list_remote_versions(app, config, game)?;
-    let index = load_index(app)?;
-    let local_latest = index
-        .versions
-        .iter()
-        .filter(|version| version.game_id == game.id)
-        .map(|version| version.id.clone())
-        .max();
-    if !force && has_remote_conflict(local_latest.as_deref(), remote_versions.first()) {
-        return Err(
-            "Conflito: existe uma versão mais recente na nuvem. Baixe ou force o envio."
-                .to_string(),
-        );
+    // A checagem de conflito exige uma consulta ao Drive. No backup completo o
+    // envio é forçado, então essa consulta seria só espera: cada ida ao
+    // servidor custa vários segundos e são 24 jogos.
+    if !force {
+        let remote_versions = list_remote_versions(app, config, game)?;
+        let index = load_index(app)?;
+        let local_latest = index
+            .versions
+            .iter()
+            .filter(|version| version.game_id == game.id)
+            .map(|version| version.id.clone())
+            .max();
+        if has_remote_conflict(local_latest.as_deref(), remote_versions.first()) {
+            return Err(
+                "Conflito: existe uma versão mais recente na nuvem. Baixe ou force o envio."
+                    .to_string(),
+            );
+        }
     }
     let local_dir = versions_root(app)?.join(version_id);
     if !local_dir.join("snapshot.json").is_file() {
@@ -910,6 +915,9 @@ pub fn backup_all_saves(app: &AppHandle) -> Result<BackupAllReport, String> {
         failures: Vec::new(),
         cloud_ready: cloud_available,
     };
+    // Envios ficam para depois: assim os snapshots (locais e rápidos) não
+    // esperam a rede um por um.
+    let mut pending_uploads: Vec<(Game, String)> = Vec::new();
     for game in &scan.games {
         report.games += 1;
         let saves = match crate::saves::inspect_game(app, &config, game) {
@@ -946,12 +954,36 @@ pub fn backup_all_saves(app: &AppHandle) -> Result<BackupAllReport, String> {
         report.snapshots += 1;
         report.files += version.file_count;
         report.bytes += version.bytes;
-        if cloud_available {
-            match upload_version(app, &config.cloud, game, &version.id, true) {
-                Ok(_) => report.uploaded += 1,
-                Err(error) => report
-                    .failures
-                    .push(format!("{} (Drive): {error}", game.name)),
+        pending_uploads.push((game.clone(), version.id.clone()));
+    }
+    if cloud_available && !pending_uploads.is_empty() {
+        // Os envios são independentes: cada um conversa com o Drive por conta
+        // própria. Em fila eram ~18 s por jogo (mais de 7 minutos no total) e o
+        // aplicativo parecia travado. Em paralelo, o tempo cai para o de
+        // poucos envios.
+        let workers = 4.min(pending_uploads.len());
+        let fila = std::sync::Mutex::new(pending_uploads.into_iter().collect::<Vec<_>>());
+        let resultado = std::sync::Mutex::new(Vec::<(String, Result<(), String>)>::new());
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    let next = fila.lock().ok().and_then(|mut fila| fila.pop());
+                    let Some((game, version_id)) = next else {
+                        break;
+                    };
+                    let saida = upload_version(app, &config.cloud, &game, &version_id, true)
+                        .map(|_| ());
+                    let nome = game.name.clone();
+                    if let Ok(mut resultados) = resultado.lock() {
+                        resultados.push((nome, saida));
+                    }
+                });
+            }
+        });
+        for (nome, saida) in resultado.into_inner().unwrap_or_default() {
+            match saida {
+                Ok(()) => report.uploaded += 1,
+                Err(error) => report.failures.push(format!("{nome} (Drive): {error}")),
             }
         }
     }

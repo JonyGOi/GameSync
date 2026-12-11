@@ -1,7 +1,7 @@
 {
   "name": "gamesync",
   "private": true,
-  "version": "1.3.10",
+  "version": "1.3.11",
   "description": "Biblioteca de jogos, atalhos Steam, sincronização de saves e backup ZIP",
   "repository": {
     "type": "git",

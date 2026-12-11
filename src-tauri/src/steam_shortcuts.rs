@@ -297,16 +297,52 @@ fn find_executable(game: &Game, allow_proton: bool) -> Option<PathBuf> {
             .unwrap_or_default()
             .to_string_lossy()
             .to_lowercase();
-        let score = if name.contains("launcher") {
+        let stem = name.trim_end_matches(".exe").to_string();
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .to_lowercase();
+        // O nome do executável costuma ser o do jogo ("smm2recomp.exe" para
+        // "Smm2recomp"). Antes a escolha era só "nome mais curto", e por isso
+        // o atalho apontava para ferramentas da pasta do projeto (zig.exe,
+        // python.exe).
+        let game_key: String = game
+            .name
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        let compact: String = stem.chars().filter(|c| c.is_alphanumeric()).collect();
+        let matches_game = !compact.is_empty()
+            && (compact == game_key || game_key.contains(&compact) || compact.contains(&game_key));
+        let tooling = [
+            "zig", "python", "node", "java", "hactool", "nap", "dlltool", "gcc", "clang", "msys",
+            "cmake", "ninja", "git", "crash", "report", "setup", "vcredist", "dxsetup",
+        ]
+        .iter()
+        .any(|folder| relative.contains(folder));
+        let score = if matches_game {
+            0
+        } else if tooling {
+            // Ferramentas de compilação/instaladores nunca são o jogo.
+            40
+        } else if name.contains("launcher") {
             10
         } else if name == "game.exe" {
-            0
+            5
         } else {
-            2
+            7 + relative_depth(&relative)
         };
         (score, name.len(), path.to_string_lossy().to_string())
     });
     candidates.into_iter().next()
+}
+
+/// Profundidade de uma subpasta relativa: quanto mais fundo, menos provável ser
+/// o executável principal do jogo.
+fn relative_depth(relative: &str) -> usize {
+    relative.matches(['/', '\\']).count()
 }
 
 fn steam_root(config: &AppConfig) -> Option<PathBuf> {
@@ -919,6 +955,116 @@ pub fn remove_shortcut_for_game(app_config: &AppConfig, game_id: &str) -> Result
     Ok(true)
 }
 
+/// Remove entradas que apontam para o mesmo executável de `keep`, mantendo a
+/// entrada recém-gravada. Duplicados apareciam quando o nome do jogo mudava
+/// entre versões do app (o marcador antigo não era reconhecido).
+fn remove_duplicate_entries(
+    entries: Vec<(String, BinValue)>,
+    target_executable: &str,
+    keep: usize,
+) -> Vec<(String, BinValue)> {
+    if entries.len() < 2 || keep >= entries.len() {
+        return entries;
+    }
+    let mut removed_any = false;
+    let mut kept: Vec<(String, BinValue)> = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.into_iter().enumerate() {
+        if index != keep {
+            let same_exe = entry_string(&entry, "Exe")
+                .map(|exe| {
+                    exe.replace('/', std::path::MAIN_SEPARATOR_STR)
+                        .to_lowercase()
+                        == target_executable
+                })
+                .unwrap_or(false);
+            if same_exe {
+                removed_any = true;
+                continue;
+            }
+        }
+        kept.push(entry);
+    }
+    if !removed_any {
+        return kept;
+    }
+    // A Steam indexa os atalhos por chave numérica sequencial.
+    kept.into_iter()
+        .enumerate()
+        .map(|(index, (_, value))| (index.to_string(), value))
+        .collect()
+}
+
+/// Remove outras entradas do mesmo jogo (mesmo marcador `gamesync:`),
+/// preservando a posição `keep`. Atalhos duplicados sobravam de versões
+/// anteriores e deixavam o jogo repetido na biblioteca da Steam.
+fn remove_duplicate_marker(
+    entries: Vec<(String, BinValue)>,
+    marker: &str,
+    keep: usize,
+) -> Vec<(String, BinValue)> {
+    if keep >= entries.len() {
+        return entries;
+    }
+    let mut removed_any = false;
+    let mut kept: Vec<(String, BinValue)> = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.into_iter().enumerate() {
+        if index != keep
+            && entry_string(&entry, "DevkitGameID").as_deref() == Some(marker)
+        {
+            removed_any = true;
+            continue;
+        }
+        kept.push(entry);
+    }
+    if !removed_any {
+        return kept;
+    }
+    kept.into_iter()
+        .enumerate()
+        .map(|(index, (_, value))| (index.to_string(), value))
+        .collect()
+}
+
+/// Junta atalhos do GameSync que apontam para o mesmo executável.
+///
+/// Versões antigas gravavam o marcador como `gamesync:<nome do jogo>`; hoje é
+/// `gamesync:<id estável>`. Como o marcador mudou, o mesmo jogo ficou duas
+/// vezes na Steam (`Fortnite`, `Forza Horizon 2`). O executável é a chave
+/// confiável, e fica a última entrada — a mais recente, já com o nome amigável
+/// em vez do nome do pacote do Xbox.
+fn unify_marked_entries(entries: Vec<(String, BinValue)>) -> Vec<(String, BinValue)> {
+    let total = entries.len();
+    // Índice da última entrada de cada executável (normalizado).
+    let mut last_by_exe: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut normalized: Vec<Option<String>> = Vec::with_capacity(total);
+    for (index, entry) in entries.iter().enumerate() {
+        let key = entry_string(entry, "Exe").map(|exe| {
+            exe.replace('/', std::path::MAIN_SEPARATOR_STR)
+                .to_lowercase()
+        });
+        if let Some(key) = key.as_ref().filter(|key| !key.is_empty()) {
+            last_by_exe.insert(key.clone(), index);
+        }
+        normalized.push(key);
+    }
+    let mut kept: Vec<(String, BinValue)> = Vec::with_capacity(total);
+    for (index, entry) in entries.into_iter().enumerate() {
+        let is_older_duplicate = normalized[index]
+            .as_ref()
+            .and_then(|key| last_by_exe.get(key))
+            .is_some_and(|last| *last != index);
+        if is_older_duplicate {
+            continue;
+        }
+        kept.push(entry);
+    }
+    kept.into_iter()
+        .enumerate()
+        .map(|(index, (_, value))| (index.to_string(), value))
+        .collect()
+}
+
 pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteResult, String> {
     if games.is_empty() {
         return Err("Nenhum jogo foi selecionado.".to_string());
@@ -962,13 +1108,33 @@ pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteRes
                         .is_some_and(|name| name.eq_ignore_ascii_case(&game.name)))
         });
         let (_, shortcut) = shortcut_entry(game, &executable, appid, proton, &root, app_config);
-        if let Some(index) = existing {
+        // Guarda a posição da entrada recém-gravada: ao atualizar uma entrada
+        // existente ela não vai para o fim da lista, e usar "o último" como
+        // referência faria a limpeza de duplicados apagar justamente o jogo
+        // que acabou de ser corrigido.
+        let written = if let Some(index) = existing {
             entries[index].1 = shortcut;
             updated += 1;
+            index
         } else {
             entries.push((entries.len().to_string(), shortcut));
             added += 1;
-        }
+            entries.len() - 1
+        };
+        // Versões antigas criavam o mesmo jogo com nome ou executável
+        // diferentes (por exemplo o nome do pacote do Xbox ao lado do nome
+        // amigável), e isso deixava atalhos repetidos na Steam. Remove os
+        // duplicados que apontam para o mesmo executável, preservando o que
+        // acabou de ser gravado.
+        let target = executable
+            .display()
+            .to_string()
+            .replace('/', std::path::MAIN_SEPARATOR_STR)
+            .to_lowercase();
+        entries = remove_duplicate_entries(entries, &target, written);
+        // Duplicados antigos têm o mesmo marcador do jogo. A atualização só
+        // reescrevia o primeiro deles e deixava os outros para sempre.
+        entries = remove_duplicate_marker(entries, &marker, written);
         artwork_copied.extend(copy_artwork(&game.id, &root, &user, appid, app_config));
         if proton {
             let compat = root
@@ -988,7 +1154,15 @@ pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteRes
             });
         }
     }
-    if added + updated > 0 {
+    // Limpeza geral: qualquer jogo do GameSync repetido no arquivo é unificado,
+    // mesmo os que não foram mexidos nesta chamada (sobra de versões antigas).
+    let before = entries.len();
+    entries = unify_marked_entries(entries);
+    let deduplicated = before.saturating_sub(entries.len());
+    if added + updated > 0 || deduplicated > 0 {
+        if deduplicated > 0 {
+            log::info!("Atalhos Steam duplicados removidos: {deduplicated}.");
+        }
         let bytes = serialize_shortcuts(&entries)?;
         atomic_write(&path, &bytes)?;
         log::info!(
@@ -1133,6 +1307,77 @@ mod tests {
         assert_eq!(removed.len(), 1);
         assert_eq!(kept.len(), 1);
         assert_eq!(entry_string(&kept[0], "AppName").unwrap(), "Outro Jogo");
+    }
+
+    #[test]
+    fn escolhe_o_executavel_do_jogo_e_nao_ferramentas() {
+        // Estrutura real do Smm2recomp: o jogo fica na raiz e o compilador em zig\.
+        let root = std::env::temp_dir().join(format!("gs-exe-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(root.join("zig"));
+        let _ = std::fs::create_dir_all(root.join("python"));
+        for file in ["smm2recomp.exe", "zig/zig.exe", "python/python.exe"] {
+            let _ = std::fs::write(root.join(file), b"x");
+        }
+        let game = Game::new(
+            crate::games::Launcher::Manual,
+            "Smm2recomp".to_string(),
+            root.display().to_string(),
+        );
+        let picked = find_executable(&game, false).expect("deveria achar um executável");
+        assert_eq!(
+            picked.file_name().unwrap().to_string_lossy().to_lowercase(),
+            "smm2recomp.exe",
+            "não deve escolher o compilador (zig.exe) nem o python"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn nao_duplica_atalho_do_mesmo_executavel() {
+        let keep = shortcut_with("Forza Horizon 2", r"D:\Jogo\jogo.exe");
+        let antigo = shortcut_with("(Forza Horizon 2) Pacote 1.0 x64", r"D:\Jogo\jogo.exe");
+        let outro = shortcut_with("Outro Jogo", r"D:\Outro\outro.exe");
+        let entries = vec![
+            ("0".to_string(), antigo),
+            ("1".to_string(), keep),
+            ("2".to_string(), outro),
+        ];
+        let result = remove_duplicate_entries(entries, r"d:\jogo\jogo.exe", 1);
+        assert_eq!(result.len(), 2, "o duplicado deveria sair");
+        // As chaves precisam voltar a ser sequenciais para a Steam.
+        assert_eq!(result[0].0, "0");
+        assert_eq!(result[1].0, "1");
+    }
+
+    #[test]
+    fn unifica_atalhos_repetidos_do_mesmo_jogo() {
+        let mut a = shortcut_with("Fortnite", r"D:\Epic\Fortnite.exe");
+        let mut b = shortcut_with("Fortnite", r"D:\Epic\Fortnite.exe");
+        let outro = shortcut_with("Outro Jogo", r"D:\Outro\outro.exe");
+        for entry in [&mut a, &mut b] {
+            if let BinValue::Map(fields) = entry {
+                fields.push((
+                    "DevkitGameID".to_string(),
+                    BinValue::String("gamesync:abc".to_string()),
+                ));
+            }
+        }
+        let entries = vec![
+            ("0".to_string(), a),
+            ("1".to_string(), b),
+            ("2".to_string(), outro),
+        ];
+        let result = unify_marked_entries(entries);
+        assert_eq!(result.len(), 2, "o Fortnite repetido deveria sobrar uma vez");
+        assert_eq!(result[0].0, "0");
+        assert_eq!(result[1].0, "1");
+    }
+
+    fn shortcut_with(name: &str, exe: &str) -> BinValue {
+        BinValue::Map(vec![
+            ("AppName".to_string(), BinValue::String(name.to_string())),
+            ("Exe".to_string(), BinValue::String(exe.to_string())),
+        ])
     }
 
     #[test]

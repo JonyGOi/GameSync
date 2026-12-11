@@ -560,11 +560,20 @@ pub fn create_save_snapshot(
         "manual",
     )?;
     if config.cloud.enabled && config.cloud.auto_sync && config.cloud.remote.is_some() {
-        if let Err(error) =
-            crate::saves::rclone::upload_version(&app, &config.cloud, &game, &version.id, false)
-        {
-            log::warn!("Snapshot criado, mas o envio automático falhou: {error}");
-        }
+        // O envio ao Drive leva ~18 s por jogo (três idas ao servidor do
+        // rclone). Feito aqui, travava o snapshot e a janela inteira ficava
+        // parada. Agora o snapshot volta na hora e o envio segue sozinho.
+        let handle = app.clone();
+        let cloud = config.cloud.clone();
+        let enviado = version.clone();
+        let jogo = game.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(error) =
+                crate::saves::rclone::upload_version(&handle, &cloud, &jogo, &enviado.id, false)
+            {
+                log::warn!("Snapshot criado, mas o envio automático falhou: {error}");
+            }
+        });
     }
     Ok(version)
 }
