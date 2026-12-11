@@ -500,7 +500,52 @@ pub fn create_snapshot(
         version.file_count,
         version.bytes
     );
+    // "Backup de todos os saves" pode rodar toda semana: sem limite, as cópias
+    // locais crescem para sempre e o disco enche. A nuvem já tem retenção, mas
+    // a cópia local não tinha.
+    prune_local_versions(app, &game.id, i64::from(config.cloud.keep_versions));
     Ok(version)
+}
+
+/// Mantém só as `keep` versões mais recentes deste jogo no disco, apagando as
+/// pastas das mais antigas. Erros são registrados, nunca interrompem o snapshot
+/// que acabou de ser criado.
+fn prune_local_versions(app: &AppHandle, game_id: &str, keep: i64) {
+    let keep = keep.clamp(1, 50) as usize;
+    let Ok(mut index) = load_index(app) else {
+        return;
+    };
+    let mut mine: Vec<SaveVersion> = index
+        .versions
+        .iter()
+        .filter(|version| version.game_id == game_id)
+        .cloned()
+        .collect();
+    if mine.len() <= keep {
+        return;
+    }
+    mine.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+    let expiring: Vec<SaveVersion> = mine.into_iter().skip(keep).collect();
+    let Ok(root) = versions_root(app) else {
+        return;
+    };
+    let mut removed = 0;
+    for version in &expiring {
+        let dir = root.join(&version.id);
+        if dir.is_dir() && fs::remove_dir_all(&dir).is_err() {
+            // Arquivo travado: mantém no índice para tentar de novo depois.
+            continue;
+        }
+        index.versions.retain(|item| item.id != version.id);
+        removed += 1;
+    }
+    if removed > 0 {
+        if let Err(error) = save_index(app, &index) {
+            log::warn!("Não foi possível salvar o índice após a limpeza: {error}");
+            return;
+        }
+        log::info!("Limpeza local: {removed} versão(ões) antiga(s) removida(s).");
+    }
 }
 
 /// Reaplica os dados do launcher guardados na versão: garante o atalho na
@@ -821,7 +866,7 @@ pub async fn download_manifest(
         .timeout(std::time::Duration::from_secs(90))
         .header(
             "User-Agent",
-            "GameSync/1.3.7 (+https://github.com/JonyGOi/GameSync)",
+            "GameSync/1.3.8 (+https://github.com/JonyGOi/GameSync)",
         )
         .send()
         .await

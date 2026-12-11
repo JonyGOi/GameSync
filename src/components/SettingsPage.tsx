@@ -3,6 +3,8 @@ import {
   CheckCircle2,
   ChevronDown,
   Cloud,
+  CloudDownload,
+  CloudUpload,
   Database,
   Download,
   Eye,
@@ -38,6 +40,9 @@ import type {
 import { folderName } from "../lib/format";
 import { parseDimensions } from "../lib/format";
 import {
+  cloudBackupAll,
+  cloudConfigPull,
+  cloudConfigPush,
   cloudCredentialsStatus,
   cloudStatus,
   connectGoogleDrive,
@@ -117,6 +122,9 @@ export function SettingsPage({
   const [savingCredentials, setSavingCredentials] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
+  const [configBusy, setConfigBusy] = useState<"push" | "pull" | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupSummary, setBackupSummary] = useState<string | null>(null);
   const cloudSectionRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -162,6 +170,64 @@ export function SettingsPage({
       onNotify("error", "Não foi possível salvar a nuvem", typeof reason === "string" ? reason : undefined);
     } finally {
       setSavingCloud(false);
+    }
+  }
+
+  async function pushConfig() {
+    setConfigBusy("push");
+    try {
+      const report = await cloudConfigPush();
+      onNotify("success", "Configuração no Drive", report.message);
+    } catch (reason) {
+      onNotify("error", "Não foi possível enviar a configuração", messageOf(reason));
+    } finally {
+      setConfigBusy(null);
+    }
+  }
+
+  async function pullConfig() {
+    setConfigBusy("pull");
+    try {
+      const result = await cloudConfigPull();
+      onConfig(result.config);
+      setCloudForm(result.config.cloud);
+      if (result.applied) {
+        await onLibraryRefresh();
+        onNotify("success", "Configuração atualizada", result.message);
+      } else {
+        onNotify("info", "Nada para buscar", result.message);
+      }
+    } catch (reason) {
+      onNotify("error", "Não foi possível buscar a configuração", messageOf(reason));
+    } finally {
+      setConfigBusy(null);
+    }
+  }
+
+  async function backupAllSaves() {
+    setBackupBusy(true);
+    setBackupSummary(null);
+    try {
+      const report = await cloudBackupAll();
+      const parts = [
+        `${report.snapshots} snapshot(s) de ${report.games} jogo(s)`,
+        `${report.files} arquivo(s), ${formatBytes(report.bytes)}`
+      ];
+      if (report.cloudReady) parts.push(`${report.uploaded} enviado(s) ao Drive`);
+      const summary = parts.join(" · ");
+      setBackupSummary(
+        report.failures.length ? `${summary} — falhas: ${report.failures.join(" | ")}` : summary
+      );
+      await onLibraryRefresh();
+      onNotify(
+        report.failures.length ? "error" : "success",
+        "Backup dos saves",
+        report.failures.length ? report.failures[0] : summary
+      );
+    } catch (reason) {
+      onNotify("error", "O backup falhou", messageOf(reason));
+    } finally {
+      setBackupBusy(false);
     }
   }
 
@@ -661,6 +727,55 @@ export function SettingsPage({
                   <input type="checkbox" checked={cloudForm.autoSync} onChange={(event) => setCloudForm({ ...cloudForm, autoSync: event.target.checked })} />
                   <span>Enviar automaticamente ao criar um snapshot</span>
                 </label>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={cloudForm.configSync}
+                    onChange={(event) => setCloudForm({ ...cloudForm, configSync: event.target.checked })}
+                  />
+                  <span>Guardar a configuração do app no Drive (busca ao abrir em outro PC)</span>
+                </label>
+              </div>
+
+              <div className="settings-inline-actions">
+                <button
+                  type="button"
+                  className="button button--secondary button--small"
+                  onClick={() => void pushConfig()}
+                  disabled={!driveConnected || configBusy !== null || savingCloud}
+                >
+                  {configBusy === "push" ? <LoaderCircle size={15} className="spin" /> : <CloudUpload size={15} />}
+                  Enviar config
+                </button>
+                <button
+                  type="button"
+                  className="button button--ghost button--small"
+                  onClick={() => void pullConfig()}
+                  disabled={!driveConnected || configBusy !== null || savingCloud}
+                >
+                  {configBusy === "pull" ? <LoaderCircle size={15} className="spin" /> : <CloudDownload size={15} />}
+                  Buscar config
+                </button>
+                <span className="cloud-runtime">
+                  <Cloud size={13} />
+                  Configuração fica em {cloudForm.folder || "GameSync"}/app/config.json
+                </span>
+              </div>
+
+              <div className="settings-inline-actions">
+                <button
+                  type="button"
+                  className="button button--primary button--small"
+                  onClick={() => void backupAllSaves()}
+                  disabled={backupBusy || busy}
+                >
+                  {backupBusy ? <LoaderCircle size={15} className="spin" /> : <PackageOpen size={15} />}
+                  {backupBusy ? "Fazendo backup…" : "Backup de todos os saves"}
+                </button>
+                <span className="cloud-runtime">
+                  <HardDrive size={13} />
+                  {backupSummary ?? "Snapshot de cada jogo com save e envio ao Drive."}
+                </span>
               </div>
 
               <div className="settings-inline-actions">
@@ -784,7 +899,7 @@ export function SettingsPage({
             <span className="settings-icon"><ShieldCheck size={19} /></span>
             <div>
               <h2>Sobre esta build</h2>
-              <p>GameSync 1.3.7 · Tauri 2 + React · Windows e Linux</p>
+              <p>GameSync 1.3.8 · Tauri 2 + React · Windows e Linux</p>
             </div>
           </div>
           <p className="settings-hint">

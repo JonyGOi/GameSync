@@ -664,6 +664,7 @@ pub fn save_cloud_settings(
         return Err("A pasta remota não pode conter ..".to_string());
     }
     let mut config = config::load(&app)?;
+    let sync_was_off = !config.cloud.config_sync;
     config.cloud = cloud;
     config.cloud.keep_versions = config.cloud.keep_versions.clamp(1, 5);
     config.cloud.folder = config.cloud.folder.trim().trim_matches('/').to_string();
@@ -676,6 +677,17 @@ pub fn save_cloud_settings(
         .map(|value| value.trim().trim_end_matches('/').to_string())
         .filter(|value| !value.is_empty());
     config::save(&app, &config)?;
+    // Ao ligar "guardar a configuração no Drive" pela primeira vez, manda a
+    // atual para lá (assim outra máquina já encontra alguma coisa).
+    if sync_was_off
+        && config.cloud.config_sync
+        && config.cloud.enabled
+        && config.cloud.remote.is_some()
+    {
+        if let Err(error) = crate::saves::rclone::upload_config(&app, &config.cloud) {
+            log::warn!("Configuração salva, mas o envio para o Drive falhou: {error}");
+        }
+    }
     Ok(config)
 }
 
@@ -699,6 +711,27 @@ pub async fn connect_google_drive(app: AppHandle) -> Result<AppConfig, String> {
         config.cloud.folder = "GameSync".to_string();
     }
     config::save(&app, &config)?;
+
+    // Numa máquina nova, o Drive já tem a configuração: traz ela junto.
+    let cloud = config.cloud.clone();
+    let handle = app.clone();
+    if let Ok(Ok(report)) = tauri::async_runtime::spawn_blocking(move || {
+        crate::saves::rclone::download_config(&handle, &cloud)
+    })
+    .await
+    {
+        if report.applied {
+            // A configuração do Drive pode ter outra pasta remota ou outros
+            // ajustes; só a conexão que acabou de ser autorizada nesta máquina
+            // é que precisa ser preservada, porque o token do rclone é local.
+            let mut pulled = config::load(&app)?;
+            pulled.cloud.enabled = true;
+            pulled.cloud.provider = "google-drive".to_string();
+            pulled.cloud.remote = Some("gamesync-drive:".to_string());
+            config::save_untouched(&app, &pulled)?;
+            return Ok(pulled);
+        }
+    }
     Ok(config)
 }
 
@@ -756,6 +789,73 @@ pub fn cloud_download_version(
     let config = config::load(&app)?;
     let game = game_by_id(&app, &game_id)?;
     crate::saves::rclone::download_version(&app, &config.cloud, &game, &version_id)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigPullResult {
+    pub applied: bool,
+    pub message: String,
+    pub config: AppConfig,
+}
+
+/// Envia a configuração desta máquina para o Drive.
+#[tauri::command]
+pub async fn cloud_config_push(
+    app: AppHandle,
+) -> Result<crate::saves::rclone::ConfigSyncReport, String> {
+    let config = config::load(&app)?;
+    let cloud = config.cloud.clone();
+    if !cloud.enabled || cloud.remote.is_none() {
+        return Err("Conecte o Google Drive antes de enviar a configuração.".to_string());
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::saves::rclone::upload_config(&handle, &cloud)
+    })
+    .await
+    .map_err(|error| format!("O envio da configuração foi interrompido: {error}"))?
+}
+
+/// Busca a configuração do Drive e aplica se ela for mais nova que a local.
+#[tauri::command]
+pub async fn cloud_config_pull(app: AppHandle) -> Result<ConfigPullResult, String> {
+    let config = config::load(&app)?;
+    let cloud = config.cloud.clone();
+    if !cloud.enabled || cloud.remote.is_none() {
+        return Err("Conecte o Google Drive antes de buscar a configuração.".to_string());
+    }
+    let handle = app.clone();
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        crate::saves::rclone::download_config(&handle, &cloud)
+    })
+    .await
+    .map_err(|error| format!("A busca da configuração foi interrompida: {error}"))??;
+    let mut current = config::load(&app)?;
+    if report.applied {
+        // A conexão do rclone é desta máquina: mantém a que acabou de funcionar.
+        current.cloud.enabled = true;
+        current.cloud.provider = config.cloud.provider.clone();
+        current.cloud.remote = config.cloud.remote.clone();
+        current.cloud.config_sync = true;
+        config::save_untouched(&app, &current)?;
+    }
+    Ok(ConfigPullResult {
+        applied: report.applied,
+        message: report.message,
+        config: current,
+    })
+}
+
+/// Salva todos os saves encontrados e manda cada um para o Drive.
+#[tauri::command]
+pub async fn cloud_backup_all(
+    app: AppHandle,
+) -> Result<crate::saves::rclone::BackupAllReport, String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::saves::rclone::backup_all_saves(&handle))
+        .await
+        .map_err(|error| format!("O backup foi interrompido: {error}"))?
 }
 
 #[tauri::command]

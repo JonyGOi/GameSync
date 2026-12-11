@@ -12,10 +12,13 @@ import type {
   ArtworkSelection,
   ArtworkSourceMatch,
   AutoArtworkReport,
+  BackupAllReport,
   BulkArtworkReport,
   CloudConfig,
   CloudCredentialsStatus,
   CloudStatus,
+  ConfigPullResult,
+  ConfigSyncReport,
   FolderScanReport,
   Game,
   GameSaves,
@@ -959,6 +962,49 @@ export async function removeCloudCredentials(): Promise<CloudCredentialsStatus> 
     return { configured: false, source: null, hint: "demonstração" };
   }
   return invoke<CloudCredentialsStatus>("remove_cloud_credentials");
+}
+
+export async function cloudConfigPush(): Promise<ConfigSyncReport> {
+  if (!isTauri) {
+    await delay(420);
+    return {
+      uploaded: true,
+      applied: false,
+      remoteUpdatedAt: new Date().toISOString(),
+      localUpdatedAt: new Date().toISOString(),
+      message: "Configuração enviada para o Drive (demonstração)."
+    };
+  }
+  return invoke<ConfigSyncReport>("cloud_config_push");
+}
+
+export async function cloudConfigPull(): Promise<ConfigPullResult> {
+  if (!isTauri) {
+    await delay(420);
+    return {
+      applied: false,
+      message: "A configuração local já é a mais nova (demonstração).",
+      config: demoConfig
+    };
+  }
+  return invoke<ConfigPullResult>("cloud_config_pull");
+}
+
+export async function cloudBackupAll(): Promise<BackupAllReport> {
+  if (!isTauri) {
+    await delay(2400);
+    return {
+      games: 6,
+      snapshots: 4,
+      uploaded: 4,
+      files: 812,
+      bytes: 46_137_344,
+      skipped: ["Portal 2", "Hades"],
+      failures: [],
+      cloudReady: true
+    };
+  }
+  return invoke<BackupAllReport>("cloud_backup_all");
 }
 
 

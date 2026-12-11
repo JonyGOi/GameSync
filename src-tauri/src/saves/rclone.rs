@@ -383,7 +383,9 @@ fn run(app: &AppHandle, config: &CloudConfig, arguments: &[String]) -> Result<St
         command.arg("--config").arg(&path);
         temporary_config = Some(path);
     }
-    command.arg("--non-interactive").arg("--stats").arg("0");
+    // O rclone não tem `--non-interactive`; sem um terminal ele nunca pergunta
+    // nada (foi essa flag desconhecida que quebrava o envio e a listagem).
+    command.arg("--stats").arg("0");
     let output = command.output();
     if let Some(path) = temporary_config {
         let _ = std::fs::remove_file(path);
@@ -404,7 +406,7 @@ pub fn list_remote_versions(
     game: &Game,
 ) -> Result<Vec<CloudVersion>, String> {
     let folder = game_remote(config, game)?;
-    let output = run(
+    let output = match run(
         app,
         config,
         &[
@@ -414,7 +416,15 @@ pub fn list_remote_versions(
             "--max-depth".to_string(),
             "1".to_string(),
         ],
-    )?;
+    ) {
+        Ok(output) => output,
+        Err(error) if missing_remote_folder(&error) => {
+            // O primeiro envio de um jogo esbarra aqui: a pasta ainda não
+            // existe no Drive, e isso significa "nenhuma versão", não falha.
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
     let mut versions: Vec<CloudVersion> = output
         .lines()
         .map(|line| line.trim().trim_end_matches('/'))
@@ -631,6 +641,214 @@ pub fn remote_config_exists(config: &CloudConfig) -> bool {
         .unwrap_or(false)
 }
 
+fn config_remote_path(config: &CloudConfig) -> Result<String, String> {
+    Ok(format!("{}/app/config.json", remote_root(config)?))
+}
+
+/// O rclone diz "directory not found" (ou "not found") ao listar uma pasta que
+/// ainda não existe. Outros erros (credencial, rede) não entram aqui.
+fn missing_remote_folder(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    lower.contains("directory not found") || lower.contains("doesn't exist")
+}
+
+/// A configuração do Drive substitui a local só quando foi gravada depois.
+/// Quando esta máquina nunca gravou uma data, a do Drive é a única referência
+/// que existe, então ela vence.
+fn remote_wins(remote: Option<&str>, local: Option<&str>) -> bool {
+    match (remote, local) {
+        (Some(remote), Some(local)) => remote > local,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigSyncReport {
+    /// O arquivo local foi enviado para o Drive.
+    pub uploaded: bool,
+    /// A configuração do Drive venceu e substituiu a local.
+    pub applied: bool,
+    pub remote_updated_at: Option<String>,
+    pub local_updated_at: Option<String>,
+    pub message: String,
+}
+
+/// Manda o `config.json` desta máquina para `<remote>:<pasta>/app/config.json`.
+pub fn upload_config(app: &AppHandle, config: &CloudConfig) -> Result<ConfigSyncReport, String> {
+    let path = crate::config::config_path(app)?;
+    if !path.is_file() {
+        return Err("A configuração local ainda não existe.".to_string());
+    }
+    let local = crate::config::load(app)?;
+    run(
+        app,
+        config,
+        &[
+            "copyto".to_string(),
+            path.display().to_string(),
+            config_remote_path(config)?,
+        ],
+    )?;
+    Ok(ConfigSyncReport {
+        uploaded: true,
+        applied: false,
+        remote_updated_at: local.updated_at.clone(),
+        local_updated_at: local.updated_at,
+        message: "Configuração enviada para o Drive.".to_string(),
+    })
+}
+
+/// Baixa `app/config.json` do Drive. Substitui a local só quando a do Drive for
+/// mais nova (ou quando aqui não houver nenhuma).
+pub fn download_config(app: &AppHandle, config: &CloudConfig) -> Result<ConfigSyncReport, String> {
+    let destination = crate::config::config_path(app)?;
+    let temporary = destination.with_extension("json.from-cloud");
+    let _ = std::fs::remove_file(&temporary);
+    let source = config_remote_path(config)?;
+    if let Err(error) = run(
+        app,
+        config,
+        &[
+            "copyto".to_string(),
+            source.clone(),
+            temporary.display().to_string(),
+        ],
+    ) {
+        let _ = std::fs::remove_file(&temporary);
+        let lower = error.to_lowercase();
+        if lower.contains("not found") || lower.contains("directory not found") {
+            return Ok(ConfigSyncReport {
+                uploaded: false,
+                applied: false,
+                remote_updated_at: None,
+                local_updated_at: crate::config::load(app).ok().and_then(|c| c.updated_at),
+                message: "Ainda não há configuração no Drive.".to_string(),
+            });
+        }
+        return Err(error);
+    }
+    let contents = std::fs::read_to_string(&temporary)
+        .map_err(|error| format!("Não foi possível ler a configuração baixada: {error}"))?;
+    let remote: crate::config::AppConfig = serde_json::from_str(&contents).map_err(|error| {
+        let _ = std::fs::remove_file(&temporary);
+        format!("A configuração no Drive está inválida: {error}")
+    })?;
+    let local = crate::config::load(app)?;
+    let remote_time = remote.updated_at.clone();
+    let local_time = local.updated_at.clone();
+    let remote_is_newer = remote_wins(remote_time.as_deref(), local_time.as_deref());
+    if !remote_is_newer {
+        let _ = std::fs::remove_file(&temporary);
+        return Ok(ConfigSyncReport {
+            uploaded: false,
+            applied: false,
+            remote_updated_at: remote_time,
+            local_updated_at: local_time,
+            message: "A configuração local já é a mais nova.".to_string(),
+        });
+    }
+    // Guarda a anterior como rede de segurança e troca.
+    let _ = std::fs::copy(&destination, destination.with_extension("json.bak"));
+    crate::config::save_untouched(app, &remote)?;
+    let _ = std::fs::remove_file(&temporary);
+    log::info!("Configuração baixada do Drive ({}).", source);
+    Ok(ConfigSyncReport {
+        uploaded: false,
+        applied: true,
+        remote_updated_at: remote_time,
+        local_updated_at: local_time,
+        message: "Configuração do Drive aplicada neste computador.".to_string(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupAllReport {
+    pub games: u32,
+    pub snapshots: u32,
+    pub uploaded: u32,
+    pub files: u32,
+    pub bytes: u64,
+    pub skipped: Vec<String>,
+    pub failures: Vec<String>,
+    pub cloud_ready: bool,
+}
+
+/// Snapshot de todos os saves encontrados; envia cada um ao Drive quando a
+/// nuvem está configurada.
+pub fn backup_all_saves(app: &AppHandle) -> Result<BackupAllReport, String> {
+    let config = crate::config::load(app)?;
+    let scan = crate::games::scan_all(&config.manual_folders);
+    let cloud_available = config.cloud.enabled
+        && config.cloud.remote.as_deref().is_some_and(|value| value.contains(':'))
+        && locate_binary(app, &config.cloud).is_some();
+    let mut report = BackupAllReport {
+        games: 0,
+        snapshots: 0,
+        uploaded: 0,
+        files: 0,
+        bytes: 0,
+        skipped: Vec::new(),
+        failures: Vec::new(),
+        cloud_ready: cloud_available,
+    };
+    for game in &scan.games {
+        report.games += 1;
+        let saves = match crate::saves::inspect_game(app, &config, game) {
+            Ok(saves) => saves,
+            Err(error) => {
+                report.failures.push(format!("{}: {error}", game.name));
+                continue;
+            }
+        };
+        let ids: Vec<String> = saves
+            .locations
+            .iter()
+            .filter(|location| location.exists && location.selected && location.file_count > 0)
+            .map(|location| location.id.clone())
+            .collect();
+        if ids.is_empty() {
+            report.skipped.push(game.name.clone());
+            continue;
+        }
+        let version = match crate::saves::create_snapshot(
+            app,
+            game,
+            &config,
+            &ids,
+            "Backup completo",
+            "backup-todos",
+        ) {
+            Ok(version) => version,
+            Err(error) => {
+                report.failures.push(format!("{}: {error}", game.name));
+                continue;
+            }
+        };
+        report.snapshots += 1;
+        report.files += version.file_count;
+        report.bytes += version.bytes;
+        if cloud_available {
+            match upload_version(app, &config.cloud, game, &version.id, true) {
+                Ok(_) => report.uploaded += 1,
+                Err(error) => report
+                    .failures
+                    .push(format!("{} (Drive): {error}", game.name)),
+            }
+        }
+    }
+    if config.cloud.config_sync && cloud_available {
+        if let Err(error) = upload_config(app, &config.cloud) {
+            report
+                .failures
+                .push(format!("configuração (Drive): {error}"));
+        }
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,6 +889,41 @@ mod tests {
     fn slug_is_filesystem_safe() {
         assert_eq!(slug("Baldur's Gate 3"), "Baldurs-Gate-3");
         assert_eq!(slug("../../"), "game");
+    }
+
+    #[test]
+    fn pasta_inexistente_nao_e_erro_de_listagem() {
+        // Erro real do rclone ao listar o primeiro envio de um jogo.
+        assert!(missing_remote_folder(
+            "O rclone falhou: 2026/12/10 21:24:30 ERROR : error listing: directory not found"
+        ));
+        // Falhas de verdade continuam sendo erros.
+        assert!(!missing_remote_folder(
+            "didn't find section in config file"
+        ));
+        assert!(!missing_remote_folder("O rclone falhou: unauthorized"));
+        assert!(!missing_remote_folder("O rclone falhou: dial tcp: no such host"));
+    }
+
+    #[test]
+    fn config_do_drive_vence_so_quando_e_mais_nova() {
+        // Outra máquina gravou depois: aplica.
+        assert!(remote_wins(
+            Some("2026-12-11T00:10:11Z"),
+            Some("2026-12-10T20:00:00Z")
+        ));
+        // Esta máquina é mais recente: mantém a local.
+        assert!(!remote_wins(
+            Some("2026-12-10T20:00:00Z"),
+            Some("2026-12-11T00:10:11Z")
+        ));
+        // Instalação nova, sem data local: o Drive é a única referência.
+        assert!(remote_wins(Some("2026-12-11T00:10:11Z"), None));
+        // Datas iguais: nada a fazer.
+        assert!(!remote_wins(Some("same"), Some("same")));
+        // Sem nada no Drive: nunca sobrescreve.
+        assert!(!remote_wins(None, Some("2026-12-11T00:10:11Z")));
+        assert!(!remote_wins(None, None));
     }
 
     #[test]

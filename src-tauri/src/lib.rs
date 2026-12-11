@@ -8,6 +8,8 @@ mod saves;
 mod security;
 mod steam_shortcuts;
 
+use tauri::Emitter;
+
 #[cfg(feature = "portable")]
 use tauri::Manager;
 
@@ -49,6 +51,34 @@ pub fn run() {
                     log::info!("rclone portátil pronto em {:?}", rclone);
                 }
             }
+            // Ao abrir em outra máquina, a configuração guardada no Drive vem
+            // antes de qualquer ajuste local (só se for mais nova).
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let config = match config::load(&handle) {
+                    Ok(config) => config,
+                    Err(error) => {
+                        log::warn!("Configuração não lida no início: {error}");
+                        return;
+                    }
+                };
+                if !config.cloud.enabled
+                    || !config.cloud.config_sync
+                    || config.cloud.remote.is_none()
+                {
+                    return;
+                }
+                match saves::rclone::download_config(&handle, &config.cloud) {
+                    Ok(report) if report.applied => {
+                        log::info!("Configuração sincronizada do Drive: {}", report.message);
+                        let _ = handle.emit("config-synced", report.message);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        log::warn!("Não foi possível buscar a configuração do Drive: {error}");
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -101,6 +131,9 @@ pub fn run() {
             commands::cloud_sync_game,
             commands::cloud_download_version,
             commands::cloud_credentials_status,
+            commands::cloud_config_push,
+            commands::cloud_config_pull,
+            commands::cloud_backup_all,
             commands::set_cloud_credentials,
             commands::remove_cloud_credentials,
             commands::export_save_archive,

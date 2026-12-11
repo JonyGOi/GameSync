@@ -149,6 +149,38 @@ export default function App() {
     };
   }, []);
 
+  // O backend busca a configuração no Drive ao abrir; quando ela chega, a tela
+  // recarrega os ajustes e a biblioteca.
+  useEffect(() => {
+    if (!isTauri) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listen<string>("config-synced", () => {
+      void (async () => {
+        try {
+          const nextConfig = await getConfig();
+          if (!active) return;
+          setConfig(nextConfig);
+          await loadLibrary();
+          pushToast(
+            "info",
+            "Configuração sincronizada",
+            "Os ajustes guardados no Drive foram aplicados neste computador."
+          );
+        } catch {
+          /* sem configuração nova: segue com a local */
+        }
+      })();
+    }).then((stop) => {
+      if (active) unlisten = stop;
+      else stop();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
   useEffect(() => {
     if (!toast) return;
     const timeout = window.setTimeout(() => setToast(null), 4200);

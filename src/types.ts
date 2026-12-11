@@ -120,6 +120,8 @@ export interface CloudConfig {
   remoteConfigPath: string | null;
   keepVersions: number;
   autoSync: boolean;
+  /** Guarda o config.json no Drive e busca a versão de lá ao iniciar. */
+  configSync: boolean;
 }
 
 export interface ArchiveConfig {
@@ -135,6 +137,32 @@ export interface AppConfig {
   cloud: CloudConfig;
   archive: ArchiveConfig;
   onboardingCompleted: boolean;
+  updatedAt?: string | null;
+}
+
+export interface ConfigSyncReport {
+  uploaded: boolean;
+  applied: boolean;
+  remoteUpdatedAt: string | null;
+  localUpdatedAt: string | null;
+  message: string;
+}
+
+export interface ConfigPullResult {
+  applied: boolean;
+  message: string;
+  config: AppConfig;
+}
+
+export interface BackupAllReport {
+  games: number;
+  snapshots: number;
+  uploaded: number;
+  files: number;
+  bytes: number;
+  skipped: string[];
+  failures: string[];
+  cloudReady: boolean;
 }
 
 export interface SteamGridDbStatus {
@@ -334,7 +362,8 @@ export function defaultConfig(): AppConfig {
       rclonePath: null,
       remoteConfigPath: null,
       keepVersions: 5,
-      autoSync: false
+      autoSync: false,
+      configSync: false
     },
     archive: { backupDirectory: null },
     onboardingCompleted: false

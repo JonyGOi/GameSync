@@ -17,6 +17,11 @@
   </developer>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.3.8" date="2026-12-11">
+      <description>
+        <p>Faz a nuvem funcionar de verdade: a opção --non-interactive, que o rclone não conhece, quebrava todo envio e toda listagem desde a versão 1.3.0. Guarda a configuração do app no Drive e busca ao abrir em outro computador, adiciona backup de todos os saves para o Drive com limite de cópias locais e corrige o primeiro envio de saves de cada jogo.</p>
+      </description>
+    </release>
     <release version="1.3.7" date="2026-12-10">
       <description>
         <p>Corrige os jogos ocultos que reapareciam ao restaurar uma arte, a arte escolhida que não era exibida no menu e a lentidão ao adicionar um atalho à Steam, que agora é gravado na hora e avisa quando é preciso reiniciar a Steam.</p>

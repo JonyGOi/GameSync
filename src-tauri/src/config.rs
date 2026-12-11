@@ -18,6 +18,9 @@ pub struct AppConfig {
     pub cloud: CloudConfig,
     pub archive: ArchiveConfig,
     pub onboarding_completed: bool,
+    /// Quando esta configuração foi gravada pela última vez (RFC 3339). Usado
+    /// para decidir quem vence ao sincronizar a configuração pelo Drive.
+    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +100,9 @@ pub struct CloudConfig {
     pub remote_config_path: Option<String>,
     pub keep_versions: u8,
     pub auto_sync: bool,
+    /// Guarda a configuração do app junto dos saves, em `<remote>:<pasta>/app/`,
+    /// e busca a versão de lá ao iniciar.
+    pub config_sync: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,6 +199,7 @@ impl Default for CloudConfig {
             remote_config_path: None,
             keep_versions: 5,
             auto_sync: false,
+            config_sync: false,
         }
     }
 }
@@ -216,6 +223,7 @@ impl Default for AppConfig {
             cloud: CloudConfig::default(),
             archive: ArchiveConfig::default(),
             onboarding_completed: false,
+            updated_at: None,
         }
     }
 }
@@ -243,6 +251,18 @@ pub fn load(app: &AppHandle) -> Result<AppConfig, String> {
 }
 
 pub fn save(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
+    let mut config = config.clone();
+    config.updated_at = Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    write(app, &config)
+}
+
+/// Grava sem carimbar `updated_at`: usado quando a configuração veio da nuvem e
+/// precisa manter a data que a outra máquina deu a ela.
+pub fn save_untouched(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
+    write(app, config)
+}
+
+fn write(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
     let path = config_path(app)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
