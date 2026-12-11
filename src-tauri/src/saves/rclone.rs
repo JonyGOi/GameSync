@@ -232,6 +232,11 @@ pub fn authorize_google_drive(
         "O rclone não foi encontrado. Instale o rclone ou use a versão portátil do GameSync."
             .to_string()
     })?;
+    // O rclone v1.76 tem a porta 53682 fixa no código e não aceita outra, então
+    // não dá para "trocar de porta": o jeito é liberá-la antes de cada tentativa.
+    // Tentativas anteriores deixam o rclone vivo depois que a janela fecha, e
+    // ele é quem impedia as conexões seguintes de funcionar.
+    release_auth_port();
     let mut command = Command::new(&binary);
     command
         .args(["authorize", "drive", "--auth-no-open-browser"])
@@ -310,10 +315,12 @@ pub fn authorize_google_drive(
         // O servidor local de callback ficou preso: toda nova tentativa falha
         // com "bind: Only one usage of each socket address" enquanto ele viver.
         if detail.contains("bind: Only one usage of each socket address") {
+            // As tentativas antigas do próprio rclone já são encerradas antes
+            // de começar; se ainda assim falhar, quem ocupa a porta é outro
+            // programa e a mensagem precisa dizer isso.
             return Err(
-                "Outra tentativa de conexão com o Google Drive ainda está aberta e ocupando \
-                 a porta 53682. Feche a janela do navegador que ficou aberta, aguarde alguns \
-                 segundos e tente de novo."
+                "Outro programa está usando a porta 53682, que o Google exige para o login. \
+                 Feche esse programa (ou reinicie o computador) e tente de novo."
                     .to_string(),
             );
         }
@@ -350,6 +357,78 @@ fn kill_tree(child: &mut std::process::Child) {
         let _ = child.kill();
     }
     let _ = child.wait();
+}
+
+/// Porta que o rclone usa para o retorno do OAuth. Fixa no código dele.
+const AUTH_PORT: u16 = 53682;
+
+/// Libera a porta de autorização antes de uma nova tentativa.
+///
+/// Uma conexão que falhou ou que foi interrompida ao fechar a janela deixa o
+/// processo rclone escutando nessa porta, e a tentativa seguinte morre com
+/// "bind: Only one usage of each socket address". Aqui encerramos apenas
+/// processos rclone que estejam de fato escutando nela: nunca outro programa.
+fn release_auth_port() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // netstat -ano lista o PID dono de cada porta, sem precisar de APIs
+        // extras do Windows.
+        let Ok(output) = Command::new("netstat")
+            .args(["-ano", "-p", "TCP"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            return false;
+        };
+        let marker = format!(":{AUTH_PORT}");
+        let mut released = false;
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            // Só quem está escutando é o servidor de callback; conexões
+            // estabelecidas do navegador não interessam.
+            if !line.contains("LISTENING") || !line.contains(&marker) {
+                continue;
+            }
+            let Some(pid) = line.split_whitespace().last() else {
+                continue;
+            };
+            // Confere o nome antes de encerrar: nunca matar outro programa.
+            let Ok(details) = Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            else {
+                continue;
+            };
+            if !String::from_utf8_lossy(&details.stdout)
+                .to_lowercase()
+                .contains("rclone")
+            {
+                continue;
+            }
+            let _ = Command::new("taskkill")
+                .args(["/PID", pid, "/T", "/F"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            released = true;
+        }
+        if released {
+            // Dá tempo do sistema liberar o socket antes do bind seguinte.
+            std::thread::sleep(std::time::Duration::from_millis(700));
+        }
+        released
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 pub fn save_google_drive_token(token: &serde_json::Value) -> Result<(), String> {
@@ -938,6 +1017,46 @@ mod tests {
         // Um erro de outra natureza não deve virar mensagem de porta ocupada.
         let other = "rclone authorize: failed to get token: context deadline exceeded";
         assert!(!other.contains("bind: Only one usage of each socket address"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn libera_a_porta_de_uma_conexao_anterior() {
+        // Sem o rclone de verdade não há o que testar (o CI não tem esse binário).
+        let Some(rclone) = [
+            r"C:\Users\Jony\Downloads\GameSync-data\bin\rclone.exe",
+        ]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        else {
+            eprintln!("rclone ausente; teste de porta ignorado.");
+            return;
+        };
+        let port_busy = || {
+            std::net::TcpListener::bind(("127.0.0.1", AUTH_PORT)).is_err()
+        };
+        // Simula a tentativa anterior que ficou presa segurando a porta.
+        let mut stale = Command::new(rclone)
+            .args(["authorize", "drive", "--auth-no-open-browser"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("iniciar rclone");
+        let mut taken = false;
+        for _ in 0..40 {
+            if port_busy() {
+                taken = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        assert!(taken, "o rclone de teste não chegou a ocupar a porta");
+        // A correção precisa devolver a porta, senão a nova tentativa morre
+        // com "Only one usage of each socket address".
+        assert!(release_auth_port(), "a porta deveria ter sido liberada");
+        assert!(!port_busy(), "a porta continuou ocupada após a liberação");
+        let _ = stale.kill();
+        let _ = stale.wait();
     }
 
     #[test]

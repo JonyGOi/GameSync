@@ -17,6 +17,11 @@
   </developer>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.3.10" date="2026-12-11">
+      <description>
+        <p>Libera automaticamente a porta 53682 antes de cada conexão com o Google Drive, encerrando apenas processos rclone que estejam de fato presos nela. Corrige as conexões que falhavam para sempre após uma tentativa interrompida.</p>
+      </description>
+    </release>
     <release version="1.3.9" date="2026-12-11">
       <description>
         <p>Corrige a conexão com o Google Drive presa na porta 53682 e a mensagem enganosa "didn't find section in config file" quando não há credencial guardada. O processo de autorização não deixa mais rclone órfão segurando a porta.</p>
