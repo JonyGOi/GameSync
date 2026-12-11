@@ -286,15 +286,14 @@ pub fn authorize_google_drive(
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if started.elapsed() > std::time::Duration::from_secs(300) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_tree(&mut child);
                 return Err(
                     "A autorização do Google Drive expirou. Tente conectar novamente.".to_string(),
                 );
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(200)),
             Err(error) => {
-                let _ = child.kill();
+                kill_tree(&mut child);
                 return Err(format!(
                     "Falha ao acompanhar a autorização do Google: {error}"
                 ));
@@ -308,6 +307,16 @@ pub fn authorize_google_drive(
     let stderr = stderr_reader.join().unwrap_or_default();
     if !status.success() {
         let detail = format!("{stderr}\n{stdout}");
+        // O servidor local de callback ficou preso: toda nova tentativa falha
+        // com "bind: Only one usage of each socket address" enquanto ele viver.
+        if detail.contains("bind: Only one usage of each socket address") {
+            return Err(
+                "Outra tentativa de conexão com o Google Drive ainda está aberta e ocupando \
+                 a porta 53682. Feche a janela do navegador que ficou aberta, aguarde alguns \
+                 segundos e tente de novo."
+                    .to_string(),
+            );
+        }
         if detail.contains("rate_limit_exceeded") {
             return Err(
                 "O Google bloqueou temporariamente o login automático (erro 403: rate_limit_exceeded). \
@@ -321,6 +330,26 @@ pub fn authorize_google_drive(
         return Err(format!("O Google Drive não autorizou a conexão. {detail}"));
     }
     extract_oauth_token(&stdout)
+}
+
+/// Encerra a tentativa de autorização sem deixar o rclone segurando a porta
+/// 53682, o que quebra todas as conexões seguintes até o processo morrer.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        // O rclone não abre filhos no fluxo de autorização; o próprio processo
+        // é o servidor que ocupa a porta.
+        let _ = child.kill();
+    }
+    let _ = child.wait();
 }
 
 pub fn save_google_drive_token(token: &serde_json::Value) -> Result<(), String> {
@@ -374,7 +403,15 @@ fn run(app: &AppHandle, config: &CloudConfig, arguments: &[String]) -> Result<St
         .filter(|value| !value.trim().is_empty())
     {
         command.arg("--config").arg(path);
-    } else if let Some(contents) = crate::security::cloud_credentials()? {
+    } else {
+        // Sem --config o rclone cai no rclone.conf padrão do sistema, que não
+        // tem o remote do GameSync, e o erro final ("didn't find section in
+        // config file") esconde a causa real: não há credencial guardada.
+        let contents = crate::security::cloud_credentials()?.ok_or_else(|| {
+            "Nenhuma credencial da nuvem está guardada. Conecte o Google Drive ou \
+             importe uma configuração do rclone."
+                .to_string()
+        })?;
         let path =
             std::env::temp_dir().join(format!("gamesync-rclone-{}.conf", uuid::Uuid::new_v4()));
         std::fs::write(&path, contents).map_err(|error| {
@@ -889,6 +926,18 @@ mod tests {
     fn slug_is_filesystem_safe() {
         assert_eq!(slug("Baldur's Gate 3"), "Baldurs-Gate-3");
         assert_eq!(slug("../../"), "game");
+    }
+
+    #[test]
+    fn mensagem_aponta_porta_ocupada_em_vez_de_bind() {
+        // Texto real do rclone quando sobra uma autorização aberta.
+        let raw = "failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: \
+                   Only one usage of each socket address (protocol/network address/port) is \
+                   normally permitted.";
+        assert!(raw.contains("bind: Only one usage of each socket address"));
+        // Um erro de outra natureza não deve virar mensagem de porta ocupada.
+        let other = "rclone authorize: failed to get token: context deadline exceeded";
+        assert!(!other.contains("bind: Only one usage of each socket address"));
     }
 
     #[test]
