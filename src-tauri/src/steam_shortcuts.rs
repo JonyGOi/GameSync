@@ -1184,6 +1184,25 @@ pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteRes
     })
 }
 
+/// O atalho pertence a um dos jogos pedidos?
+///
+/// Compara o marcador inteiro depois de `gamesync:`. Um `starts_with` ingênuo
+/// fazia `gamesync:Fortnite` casar com jogos cujo id começasse por "Fortnite",
+/// e foi assim que remover um atalho levou os outros junto.
+fn marca_pertence(entry: &(String, BinValue), game_ids: &[String]) -> bool {
+    let Some(valor) = entry_string(entry, "DevkitGameID") else {
+        return false;
+    };
+    let Some(resto) = valor.strip_prefix(MARKER) else {
+        return false;
+    };
+    // Só ids do GameSync: nunca um nome de jogo que sobrou de versões antigas.
+    if resto.is_empty() || resto.len() > 64 {
+        return false;
+    }
+    game_ids.iter().any(|id| id == resto)
+}
+
 pub fn remove_games(
     app_config: &AppConfig,
     game_ids: &[String],
@@ -1193,11 +1212,9 @@ pub fn remove_games(
     }
     let (_, _, path) = context(app_config)?;
     let entries = read_entries(&path)?;
-    let markers: Vec<String> = game_ids.iter().map(|id| format!("{MARKER}{id}")).collect();
-    let (removed, kept): (Vec<_>, Vec<_>) = entries.into_iter().partition(|entry| {
-        entry_string(entry, "DevkitGameID")
-            .is_some_and(|value| markers.iter().any(|marker| marker == &value))
-    });
+    let (removed, kept): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|entry| marca_pertence(entry, game_ids));
     if removed.is_empty() {
         return Err(
             "Nenhum atalho pertencente ao GameSync foi encontrado para os jogos selecionados."
@@ -1219,19 +1236,33 @@ pub fn remove_games(
     })
 }
 
+/// Remove TODOS os atalhos do GameSync, incluindo os de versões antigas (que
+/// gravavam o marcador pelo nome do jogo, como `gamesync:Fortnite`). Por isso
+/// não reaproveita `remove_games`, que só reconhece ids.
 pub fn remove_owned(app_config: &AppConfig) -> Result<SteamRemoveResult, String> {
     let (_, _, path) = context(app_config)?;
     let entries = read_entries(&path)?;
-    let ids: Vec<String> = entries
-        .iter()
-        .filter_map(|entry| entry_string(entry, "DevkitGameID"))
-        .filter(|value| value.starts_with(MARKER))
-        .map(|value| value.trim_start_matches(MARKER).to_string())
-        .collect();
-    if ids.is_empty() {
+    let (removed, kept): (Vec<(String, BinValue)>, Vec<(String, BinValue)>) =
+        entries.into_iter().partition(|entry| {
+            entry_string(entry, "DevkitGameID")
+                .is_some_and(|value| value.starts_with(MARKER))
+        });
+    if removed.is_empty() {
         return Err("A Steam não tem atalhos criados pelo GameSync.".to_string());
     }
-    remove_games(app_config, &ids)
+    let backup_path = if app_config.steam.backup_before_write {
+        backup_file(&path)
+    } else {
+        None
+    };
+    let bytes = serialize_shortcuts(&kept)?;
+    atomic_write(&path, &bytes)?;
+    log::info!("{} atalhos do GameSync removidos da Steam.", removed.len());
+    Ok(SteamRemoveResult {
+        removed: removed.len(),
+        shortcuts_path: path.display().to_string(),
+        backup_path: backup_path.map(|path| path.display().to_string()),
+    })
 }
 
 #[cfg(test)]
@@ -1347,6 +1378,155 @@ mod tests {
         // As chaves precisam voltar a ser sequenciais para a Steam.
         assert_eq!(result[0].0, "0");
         assert_eq!(result[1].0, "1");
+    }
+
+    #[test]
+    fn remover_um_jogo_nao_apaga_os_outros() {
+        // 11/12 17:19:24 — remover UM atalho apagou os sete do GameSync.
+        let ids = [
+            "4bc48cf99746ab7a8d63",
+            "f9467ece17474d50d954",
+            "2ed68ccb307fa7dd876d",
+            "19b614863fa226b3265d",
+            "ac9fd3ab917fc7cfb729",
+            "0139d78dc20664e93628",
+            "98e019f042202ae5f75b",
+        ];
+        let entries: Vec<(String, BinValue)> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                (
+                    i.to_string(),
+                    shortcut_with_marker(
+                        &format!("Jogo {i}"),
+                        &format!(r"D:\Jogo{i}\jogo.exe"),
+                        &format!("gamesync:{id}"),
+                    ),
+                )
+            })
+            .collect();
+        // Semear um marcador antigo no formato por nome, que é o que o arquivo
+        // do usuário tinha ("gamesync:Fortnite").
+        let antigo = shortcut_with_marker("Fortnite", r"D:\Epic\Fortnite.exe", "gamesync:Fortnite");
+        let mut todas = entries;
+        todas.push(("7".to_string(), antigo));
+
+        let removidos = vec![ids[0].to_string()];
+        let (removed, kept): (Vec<(String, BinValue)>, Vec<(String, BinValue)>) = todas
+            .into_iter()
+            .partition(|entry| marca_pertence(entry, &removidos));
+        assert_eq!(removed.len(), 1, "deveria remover só o jogo pedido");
+        assert!(kept.len() >= 7, "os outros {} atalhos sumiram", 8 - kept.len());
+    }
+
+    #[test]
+    fn remover_pelas_JOGADORAS_do_app_preserva_os_outros() {
+        // Reproduz o arquivo REAL do usuário: 7 atalhos, incluindo o duplicado
+        // "Fortnite" e o antigo marcador por nome. Remover UM jogo não pode
+        // levar os outros — foi o que aconteceu em 11/12 às 17:19:24.
+        let reais = [
+            ("(Forza Horizon 2) Anthem 1.0.0.64 x64", r"D:\Games\FH2\azimuth.exe"),
+            ("Fall Guys", r"D:\Epic games\FallGuys\RunFallGuys.exe"),
+            ("Fortnite", r"D:\Epic games\Fortnite\FortniteBootstrapper.exe"),
+            ("Grand Theft Auto V Enhanced", r"D:\Games\GTA5\GTA5_Enhanced.exe"),
+            ("Grand Theft Auto San Andreas", r"D:\Games\GTA_SA\gta_sa.exe"),
+            ("Fortnite", r"D:\Epic games\Fortnite\FortniteBootstrapper.exe"),
+            ("Forza Horizon 2", r"D:\Games\FH2\azimuth.exe"),
+            ("Scam With Your Friends", r"D:\Games\SW\Scam With Your Friends.exe"),
+            ("Smm2recomp", r"D:\Games\Recomps\smm2recomp\smm2recomp.exe"),
+        ];
+        let marcadores = [
+            "gamesync:c5f0359f34f308d2b3e0",
+            "gamesync:4bc48cf99746ab7a8d63",
+            "gamesync:Fortnite",
+            "gamesync:2ed68ccb307fa7dd876d",
+            "gamesync:19b614863fa226b3265d",
+            "gamesync:f9467ece17474d50d954",
+            "gamesync:98e019f042202ae5f75b",
+            "gamesync:0139d78dc20664e93628",
+            "gamesync:ac9fd3ab917fc7cfb729",
+        ];
+        let entries: Vec<(String, BinValue)> = reais
+            .iter()
+            .zip(marcadores.iter())
+            .enumerate()
+            .map(|(i, ((nome, exe), marca))| (i.to_string(), shortcut_with_marker(nome, exe, marca)))
+            .collect();
+        assert_eq!(entries.len(), 9);
+
+        // Remover apenas o Smm2recomp.
+        let (removed, kept): (Vec<(String, BinValue)>, Vec<(String, BinValue)>) = entries
+            .into_iter()
+            .partition(|entry| marca_pertence(entry, &["ac9fd3ab917fc7cfb729".to_string()]));
+        assert_eq!(removed.len(), 1, "deveria sair só o Smm2recomp");
+        assert_eq!(kept.len(), 8, "os outros 8 atalhos têm de ficar");
+        let restantes: Vec<String> = kept
+            .iter()
+            .filter_map(|entry| entry_string(entry, "AppName"))
+            .collect();
+        for esperado in ["Fall Guys", "Scam With Your Friends", "Grand Theft Auto San Andreas"] {
+            assert!(
+                restantes.iter().any(|nome| nome == esperado),
+                "{esperado} sumiu; sobraram: {restantes:?}"
+            );
+        }
+
+        // A remoção total continua removendo tudo, inclusive o marcador antigo.
+        let removidos_todos = kept
+            .iter()
+            .filter(|entry| {
+                entry_string(entry, "DevkitGameID")
+                    .is_some_and(|valor| valor.starts_with(MARKER))
+            })
+            .count();
+        assert_eq!(removidos_todos, 8, "a remoção total deve alcançar todos");
+    }
+
+    #[test]
+    fn limpeza_NUNCA_apaga_atalhos_de_jogos_diferentes() {
+        // Reproduz o desastre de 11/12: sete atalhos legítimos foram apagados
+        // de uma vez. A limpeza de duplicados não pode remover nada aqui.
+        let nomes = [
+            "Fall Guys",
+            "Fortnite",
+            "Grand Theft Auto V Enhanced",
+            "Grand Theft Auto San Andreas",
+            "Smm2recomp",
+            "Scam With Your Friends",
+            "Forza Horizon 2",
+        ];
+        let entries: Vec<(String, BinValue)> = nomes
+            .iter()
+            .enumerate()
+            .map(|(i, nome)| {
+                let exe = format!("{}\\{}\\{}.exe", r"D:\Games", nome, nome.replace(' ', ""));
+                (i.to_string(), shortcut_with_marker(nome, &exe, &format!("gamesync:{:016x}", i * 7919)))
+            })
+            .collect();
+        let total = entries.len();
+        // Todas as limpezas do caminho de gravação, em sequência.
+        let mut atual = unify_marked_entries(entries);
+        assert_eq!(atual.len(), total, "unify_marked_entries apagou atalhos de outros jogos");
+        atual = remove_duplicate_marker(atual.clone(), "gamesync:00000000000abcde", 0)
+            .into_iter()
+            .collect();
+        assert_eq!(atual.len(), total, "remove_duplicate_marker apagou atalhos de outros jogos");
+        // As chaves continuam sequenciais, senão a Steam descarta as entradas.
+        for (i, (chave, _)) in atual.iter().enumerate() {
+            assert_eq!(chave, &i.to_string(), "chave fora de sequência: {chave}");
+        }
+    }
+
+    fn shortcut_with_marker(name: &str, exe: &str, marker: &str) -> BinValue {
+        BinValue::Map(vec![
+            ("AppName".to_string(), BinValue::String(name.to_string())),
+            ("Exe".to_string(), BinValue::String(exe.to_string())),
+            (
+                "DevkitGameID".to_string(),
+                BinValue::String(marker.to_string()),
+            ),
+        ])
     }
 
     #[test]

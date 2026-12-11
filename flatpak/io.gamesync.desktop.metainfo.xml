@@ -17,7 +17,13 @@
   </developer>
   <content_rating type="oars-1.1" />
   <releases>
-    <release version="1.3.11" date="2026-12-11">
+    <release version="1.3.12" date="2026-12-11">
+  <description>
+  <p>Corrige a perda de atalhos da Steam. Ao gravar um atalho, a limpeza de duplicados podia levar junto os atalhos de outros jogos; numa das ocorrências, um único clique apagou sete atalhos do GameSync. A remoção de um jogo agora confere o identificador completo antes de apagar qualquer coisa.</p>
+  <p>A remoção de todos os atalhos continua alcançando também os criados por versões antigas.</p>
+  </description>
+  </release>
+  <release version="1.3.11" date="2026-12-11">
   <description>
   <p>Corrige o travamento após o envio dos saves. O manifesto do Ludusavi (17 MB, mais de 21 mil jogos) era relido e reinterpretado para cada jogo, gastando cerca de 19 segundos de processamento; agora é lido uma vez e reaproveitado, e o backup completo deixou de travar a janela. O envio ao Drive também saiu da frente da interface e passou a rodar em paralelo.</p>
   <p>Corrige os atalhos da Steam: o executável escolhido agora é o do jogo, e não ferramentas da pasta do projeto (como o compilador zig.exe), e atalhos repetidos do mesmo jogo são unificados.</p>
