@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use crate::i18n::{self, Msg};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     String(String),
@@ -32,7 +34,7 @@ pub fn parse(input: &str) -> Result<Value, String> {
     let mut position = 0;
     let value = parse_document(&tokens, &mut position)?;
     if position != tokens.len() {
-        return Err("conteúdo inesperado depois do fim do arquivo VDF".to_string());
+        return Err(i18n::t(Msg::VdfTrailingContent, &[]));
     }
     Ok(value)
 }
@@ -42,8 +44,8 @@ fn parse_document(tokens: &[Token], position: &mut usize) -> Result<Value, Strin
     while *position < tokens.len() {
         let key = match tokens.get(*position) {
             Some(Token::String(key)) => key.clone(),
-            Some(Token::Close) => return Err("fechamento VDF inesperado".to_string()),
-            Some(Token::Open) => return Err("chave VDF sem nome".to_string()),
+            Some(Token::Close) => return Err(i18n::t(Msg::UnexpectedVdfClose, &[])),
+            Some(Token::Open) => return Err(i18n::t(Msg::VdfKeyWithoutName, &[])),
             None => break,
         };
         *position += 1;
@@ -112,7 +114,7 @@ fn read_quoted(input: &str, mut index: usize) -> Result<(String, usize), String>
                 index += 1;
                 let escaped = *bytes
                     .get(index)
-                    .ok_or_else(|| "barra invertida no fim do arquivo VDF".to_string())?;
+                    .ok_or_else(|| i18n::t(Msg::VdfTrailingBackslash, &[]))?;
                 output.push(match escaped {
                     b'n' => '\n',
                     b'r' => '\r',
@@ -125,13 +127,13 @@ fn read_quoted(input: &str, mut index: usize) -> Result<(String, usize), String>
                 let character = input[index..]
                     .chars()
                     .next()
-                    .ok_or_else(|| "fim inesperado do arquivo VDF".to_string())?;
+                    .ok_or_else(|| i18n::t(Msg::VdfUnexpectedEnd, &[]))?;
                 output.push(character);
                 index += character.len_utf8();
             }
         }
     }
-    Err("string sem aspas de fechamento no arquivo VDF".to_string())
+    Err(i18n::t(Msg::VdfUnterminatedString, &[]))
 }
 
 fn parse_value(tokens: &[Token], position: &mut usize) -> Result<Value, String> {
@@ -156,14 +158,14 @@ fn parse_value(tokens: &[Token], position: &mut usize) -> Result<Value, String> 
                         map.insert(key, value);
                     }
                     Some(Token::Open) => {
-                        return Err("chave VDF sem nome".to_string());
+                        return Err(i18n::t(Msg::VdfKeyWithoutName, &[]));
                     }
-                    None => return Err("bloco VDF sem fechamento".to_string()),
+                    None => return Err(i18n::t(Msg::VdfUnclosedBlock, &[])),
                 }
             }
         }
-        Some(Token::Close) => Err("fechamento VDF inesperado".to_string()),
-        None => Err("fim inesperado do arquivo VDF".to_string()),
+        Some(Token::Close) => Err(i18n::t(Msg::UnexpectedVdfClose, &[])),
+        None => Err(i18n::t(Msg::VdfUnexpectedEnd, &[])),
     }
 }
 

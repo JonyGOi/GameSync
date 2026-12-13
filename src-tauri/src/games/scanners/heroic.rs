@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::args;
 use crate::games::model::{Game, Launcher};
 use crate::games::{util, ScanOutcome};
+use crate::i18n::{self, Msg};
 
 const CACHE_FILES: &[&str] = &[
     "legendary_library.json",
@@ -31,7 +33,10 @@ pub fn scan(outcome: &mut ScanOutcome) {
                 Err(error) => {
                     outcome.warn(
                         Launcher::Heroic,
-                        format!("Cache do Heroic ignorado ({}): {error}", path.display()),
+                        i18n::t_with(Msg::ScannerHeroicSkipped, args![
+                            "path" => path.display(),
+                            "error" => error,
+                        ]),
                     );
                 }
             }
@@ -55,7 +60,7 @@ fn heroic_roots() -> Vec<PathBuf> {
 
 pub fn parse_library(contents: &str) -> Result<Vec<Game>, String> {
     let value: Value =
-        serde_json::from_str(contents).map_err(|error| format!("JSON inválido: {error}"))?;
+        serde_json::from_str(contents).map_err(|error| i18n::t_error(Msg::ScannerJsonInvalid, &error))?;
     let mut entries = Vec::new();
     collect_entries(&value, &mut entries);
 

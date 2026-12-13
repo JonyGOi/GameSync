@@ -310,6 +310,22 @@ demais. Os caminhos são canonicalizados, deduplicados e recebem um ID SHA-256 e
   snapshots automáticos antes da restauração.
 - Logs não registram credenciais nem conteúdo de saves.
 
+## Idiomas
+
+O GameSync fala **português (Brasil), inglês e espanhol**. Na primeira abertura ele
+pega o idioma do sistema operacional — `GetUserDefaultLocaleName` no Windows,
+`AppleLocale` no macOS, `LC_ALL`/`LC_MESSAGES`/`LANG` no Linux — e cai no inglês se o
+idioma não estiver na lista. Qualquer variante de português vira `pt-BR`.
+
+Dá para trocar à mão em **Configurações → Idioma**; a escolha é salva no
+`config.json` (`language`) e vale nas próximas vezes. Sem escolha salva, ele volta a
+seguir o sistema — ou seja, leve a mesma configuração para outro computador e a
+interface já abre no idioma de lá.
+
+A tradução cobre a interface **e** as mensagens do backend: os erros do Rust saem do
+mesmo catálogo (298 mensagens × 3 idiomas), então nada aparece em português para quem
+usa o app em inglês ou espanhol.
+
 ## Atalhos na Steam
 
 O GameSync grava o `shortcuts.vdf` direto na pasta do perfil e por isso precisa acertar
@@ -324,6 +340,13 @@ e apagá-lo na abertura seguinte, sem aviso (`LoadShortcuts: failed to load shor
    arquivo que a Steam grava com um atalho de 336 bytes termina em `08 08 08 08`.
 3. **`tags` e `sortas`.** Cada atalho leva `sortas` vazio (string) e `tags` como mapa
    vazio; antes a versão 1.3.12 gravava texto dentro de `tags` e omitia `sortas`.
+
+### O aviso para reiniciar a Steam
+
+A Steam só lê o `shortcuts.vdf` quando abre. Por isso, ao gravar um atalho com ela
+rodando, o GameSync mostra um **aviso vermelho no canto inferior direito** com o botão
+**Reiniciar**. Nada acontece sozinho: dá para adicionar vários jogos e reiniciar uma vez
+só no final. O aviso tem um `×` para dispensar e some quando a Steam é reiniciada.
 
 ## Limitações conhecidas
 

@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { AlertTriangle, ShieldCheck, X } from "lucide-react";
 import type { ScanWarning } from "../types";
 import { launcherInfo } from "../types";
+import { useI18n } from "../lib/i18n";
 
 interface WarningsDialogProps {
   open: boolean;
@@ -10,6 +11,7 @@ interface WarningsDialogProps {
 }
 
 export function WarningsDialog({ open, warnings, onClose }: WarningsDialogProps) {
+  const { t } = useI18n();
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -33,10 +35,10 @@ export function WarningsDialog({ open, warnings, onClose }: WarningsDialogProps)
         <div className="dialog-heading">
           <span className="warnings-heading-icon"><AlertTriangle size={19} /></span>
           <div>
-            <div className="eyebrow">Varredura</div>
-            <h2 id="warnings-title">Avisos encontrados</h2>
+            <div className="eyebrow">{t("warnings.eyebrow")}</div>
+            <h2 id="warnings-title">{t("warnings.title")}</h2>
           </div>
-          <button type="button" className="dialog-close dialog-close--inline" onClick={onClose} aria-label="Fechar">
+          <button type="button" className="dialog-close dialog-close--inline" onClick={onClose} aria-label={t("warnings.close")}>
             <X size={19} />
           </button>
         </div>
@@ -44,8 +46,8 @@ export function WarningsDialog({ open, warnings, onClose }: WarningsDialogProps)
         {warnings.length === 0 ? (
           <div className="warnings-empty">
             <ShieldCheck size={30} />
-            <strong>Tudo certo por aqui</strong>
-            <p>Nenhum aviso durante a última varredura.</p>
+            <strong>{t("warnings.emptyTitle")}</strong>
+            <p>{t("warnings.emptyDescription")}</p>
           </div>
         ) : (
           <ul className="warning-list">
@@ -62,9 +64,9 @@ export function WarningsDialog({ open, warnings, onClose }: WarningsDialogProps)
         )}
 
         <div className="warnings-footer">
-          <p>Esses itens não impedem o uso da biblioteca.</p>
+          <p>{t("warnings.footnote")}</p>
           <button type="button" className="button button--secondary" onClick={onClose}>
-            Entendi
+            {t("warnings.understood")}
           </button>
         </div>
       </section>

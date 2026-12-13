@@ -3,8 +3,10 @@ use std::path::Path;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
+use crate::args;
 use crate::config::{self, AppConfig};
 use crate::games::{self, ScanReport};
+use crate::i18n::{self, Msg};
 
 #[tauri::command]
 pub fn scan_games(app: AppHandle) -> Result<ScanReport, String> {
@@ -18,7 +20,7 @@ pub fn set_game_hidden(app: AppHandle, game_id: String, hidden: bool) -> Result<
     let mut config = config::load(&app)?;
     let id = game_id.trim().to_string();
     if id.is_empty() {
-        return Err("Jogo inválido.".to_string());
+        return Err(i18n::t(Msg::GameInvalid, &[]));
     }
     config.metadata.hidden_games.retain(|existing| existing != &id);
     if hidden {
@@ -52,6 +54,36 @@ pub fn get_config(app: AppHandle) -> Result<AppConfig, String> {
     config::load(&app)
 }
 
+/// Idioma da interface do sistema ("pt-BR", "en" ou "es"). O frontend usa isto
+/// só na primeira execução; depois vale o que o usuário escolher.
+#[tauri::command]
+pub fn system_language() -> String {
+    crate::system_locale::system_language().to_string()
+}
+
+/// Guarda o idioma escolhido em Configurações. `None` volta a seguir o sistema.
+#[tauri::command]
+pub fn save_language(app: AppHandle, language: Option<String>) -> Result<AppConfig, String> {
+    let mut config = config::load(&app)?;
+    config.language = match language {
+        Some(language) => {
+            let code = crate::system_locale::map_language_code(&language).to_string();
+            // Aceita só o que a interface sabe exibir; o resto cai no inglês.
+            // A verificação é feita no código já normalizado (`pt-BR`), e não no
+            // texto cru, senão `pt-PT` seria salvo como se fosse aceito.
+            if !crate::system_locale::is_supported(&code) {
+                log::warn!("Idioma não suportado pedido pela interface: {language:?}");
+            }
+            Some(code)
+        }
+        None => None,
+    };
+    config::save(&app, &config)?;
+    // Vale na hora para as mensagens do backend, sem reiniciar.
+    crate::i18n::set_locale(config.language.as_deref().map(crate::i18n::Locale::from_code));
+    Ok(config)
+}
+
 #[tauri::command]
 pub fn complete_onboarding(app: AppHandle) -> Result<AppConfig, String> {
     let mut config = config::load(&app)?;
@@ -63,7 +95,7 @@ pub fn complete_onboarding(app: AppHandle) -> Result<AppConfig, String> {
 #[tauri::command]
 pub fn add_manual_folders(app: AppHandle, paths: Vec<String>) -> Result<ScanReport, String> {
     if paths.is_empty() {
-        return Err("Nenhuma pasta foi selecionada.".to_string());
+        return Err(i18n::t(Msg::FoldersNoneSelected, &[]));
     }
 
     let mut config = config::load(&app)?;
@@ -90,9 +122,9 @@ pub fn add_manual_folders(app: AppHandle, paths: Vec<String>) -> Result<ScanRepo
     }
 
     if !invalid.is_empty() {
-        return Err(format!(
-            "Estas pastas não existem ou não podem ser acessadas: {}",
-            invalid.join(", ")
+        return Err(i18n::t_with(
+            Msg::FoldersUnreadable,
+            args!["list" => invalid.join(", ")],
         ));
     }
 
@@ -290,11 +322,13 @@ pub async fn auto_apply_all_artwork(app: AppHandle) -> Result<BulkArtworkReport,
             }
             Ok(report) => {
                 failed += 1;
-                errors.push(format!(
-                    "{}: {} não forneceu uma capa ({}).",
-                    game.name,
-                    report.source,
-                    report.applied.join(", ")
+                errors.push(i18n::t_with(
+                    Msg::ArtworkNoCover,
+                    args![
+                        "game" => game.name,
+                        "source" => report.source,
+                        "applied" => report.applied.join(", "),
+                    ],
                 ));
             }
             Err(error) => {
@@ -354,7 +388,7 @@ pub fn list_steam_shortcuts(
 
 fn selected_games(app: &AppHandle, game_ids: &[String]) -> Result<Vec<crate::games::Game>, String> {
     if game_ids.is_empty() {
-        return Err("Selecione pelo menos um jogo.".to_string());
+        return Err(i18n::t(Msg::GamesNoneSelected, &[]));
     }
     let config = config::load(app)?;
     let report = games::scan_all(&config.manual_folders);
@@ -365,7 +399,7 @@ fn selected_games(app: &AppHandle, game_ids: &[String]) -> Result<Vec<crate::gam
         }
     }
     if selected.is_empty() {
-        return Err("Os jogos selecionados não foram encontrados na última varredura.".to_string());
+        return Err(i18n::t(Msg::GamesNotFound, &[]));
     }
     Ok(selected)
 }
@@ -485,7 +519,7 @@ pub fn save_steam_settings(
 ) -> Result<AppConfig, String> {
     if let Some(path) = &steam.steam_path {
         if !path.trim().is_empty() && !Path::new(path).is_dir() {
-            return Err("O caminho informado para a Steam não existe.".to_string());
+            return Err(i18n::t(Msg::SteamPathMissing, &[]));
         }
     }
     if steam.proton_tool.len() > 80
@@ -493,7 +527,7 @@ pub fn save_steam_settings(
             character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
         })
     {
-        return Err("O nome da ferramenta Proton é inválido.".to_string());
+        return Err(i18n::t(Msg::SteamProtonToolInvalid, &[]));
     }
     let mut config = config::load(&app)?;
     config.steam = steam;
@@ -518,7 +552,7 @@ fn game_by_id(app: &AppHandle, game_id: &str) -> Result<crate::games::Game, Stri
         .games
         .into_iter()
         .find(|game| game.id == game_id)
-        .ok_or_else(|| "Jogo não encontrado. Atualize a biblioteca.".to_string())
+        .ok_or_else(|| i18n::t(Msg::GameNotFound, &[]))
 }
 
 #[tauri::command]
@@ -671,15 +705,15 @@ pub fn save_cloud_settings(
         cloud.provider.as_str(),
         "google-drive" | "dropbox" | "onedrive" | "s3" | "webdav"
     ) {
-        return Err("Provedor de nuvem inválido.".to_string());
+        return Err(i18n::t(Msg::CloudProviderInvalid, &[]));
     }
     if let Some(remote) = cloud.remote.as_deref() {
         if !remote.trim().is_empty() && !remote.contains(':') {
-            return Err("O remote deve seguir o formato nome:pastas.".to_string());
+            return Err(i18n::t(Msg::CloudRemoteInvalid, &[]));
         }
     }
     if cloud.folder.contains("..") {
-        return Err("A pasta remota não pode conter ..".to_string());
+        return Err(i18n::t(Msg::CloudRemoteTraversal, &[]));
     }
     let mut config = config::load(&app)?;
     let sync_was_off = !config.cloud.config_sync;
@@ -718,7 +752,7 @@ pub async fn connect_google_drive(app: AppHandle) -> Result<AppConfig, String> {
         crate::saves::rclone::authorize_google_drive(&handle, &cloud)
     })
     .await
-    .map_err(|error| format!("A conexão com o Google Drive foi interrompida: {error}"))??;
+    .map_err(|error| i18n::t_error(Msg::DriveConnectInterrupted, &error))??;
     crate::saves::rclone::save_google_drive_token(&token)?;
     let mut config = config::load(&app)?;
     config.cloud.enabled = true;
@@ -825,14 +859,14 @@ pub async fn cloud_config_push(
     let config = config::load(&app)?;
     let cloud = config.cloud.clone();
     if !cloud.enabled || cloud.remote.is_none() {
-        return Err("Conecte o Google Drive antes de enviar a configuração.".to_string());
+        return Err(i18n::t(Msg::DriveConnectRequiredPush, &[]));
     }
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         crate::saves::rclone::upload_config(&handle, &cloud)
     })
     .await
-    .map_err(|error| format!("O envio da configuração foi interrompido: {error}"))?
+    .map_err(|error| i18n::t_error(Msg::ConfigPushInterrupted, &error))?
 }
 
 /// Busca a configuração do Drive e aplica se ela for mais nova que a local.
@@ -841,14 +875,14 @@ pub async fn cloud_config_pull(app: AppHandle) -> Result<ConfigPullResult, Strin
     let config = config::load(&app)?;
     let cloud = config.cloud.clone();
     if !cloud.enabled || cloud.remote.is_none() {
-        return Err("Conecte o Google Drive antes de buscar a configuração.".to_string());
+        return Err(i18n::t(Msg::DriveConnectRequiredPull, &[]));
     }
     let handle = app.clone();
     let report = tauri::async_runtime::spawn_blocking(move || {
         crate::saves::rclone::download_config(&handle, &cloud)
     })
     .await
-    .map_err(|error| format!("A busca da configuração foi interrompida: {error}"))??;
+    .map_err(|error| i18n::t_error(Msg::ConfigPullInterrupted, &error))??;
     let mut current = config::load(&app)?;
     if report.applied {
         // A conexão do rclone é desta máquina: mantém a que acabou de funcionar.
@@ -886,10 +920,10 @@ pub fn set_cloud_credentials(
     credentials: String,
 ) -> Result<crate::saves::rclone::CloudCredentialsStatus, String> {
     if credentials.len() > 128 * 1024 {
-        return Err("O arquivo de configuração do rclone é grande demais.".to_string());
+        return Err(i18n::t(Msg::RcloneConfigTooLarge, &[]));
     }
     if !credentials.contains('[') || !credentials.to_lowercase().contains("type") {
-        return Err("O conteúdo não parece um rclone.conf válido.".to_string());
+        return Err(i18n::t(Msg::RcloneConfigInvalid, &[]));
     }
     crate::security::set_cloud_credentials(credentials.trim())?;
     Ok(crate::saves::rclone::credentials_status())
@@ -913,12 +947,12 @@ pub fn export_save_archive(
     let password = password.filter(|value| !value.is_empty());
     if let Some(value) = password.as_deref() {
         if value.chars().count() < 4 {
-            return Err("Use uma senha com pelo menos 4 caracteres.".to_string());
+            return Err(i18n::t(Msg::BackupPasswordTooShort, &[]));
         }
     }
     let destination = Path::new(&destination);
     if destination.as_os_str().is_empty() {
-        return Err("Escolha onde salvar o backup.".to_string());
+        return Err(i18n::t(Msg::BackupDestinationMissing, &[]));
     }
     let mut sources = Vec::new();
     for game in games {
@@ -971,7 +1005,7 @@ pub fn import_save_archive(
     entry_keys: Vec<String>,
 ) -> Result<crate::archive::ArchiveImportReport, String> {
     if entry_keys.is_empty() {
-        return Err("Selecione pelo menos um local para restaurar.".to_string());
+        return Err(i18n::t(Msg::ArchiveSelectNone, &[]));
     }
     let password = password.filter(|value| !value.is_empty());
     let manifest = crate::archive::read_archive_manifest(Path::new(&path), password.as_deref())?;
@@ -993,10 +1027,10 @@ pub fn import_save_archive(
             }
             let target =
                 crate::archive::resolve_target(game, location, &locations).ok_or_else(|| {
-                    format!(
-                        "O local {} de {} não foi encontrado neste computador.",
-                        location.label, archive_game.name
-                    )
+                    i18n::t_with(Msg::BackupLocationMissing, args![
+                        "location" => location.label,
+                        "game" => archive_game.name,
+                    ])
                 })?;
             if let Some(current) = locations.iter().find(|item| {
                 item.id == location.id || item.label.eq_ignore_ascii_case(&location.label)
@@ -1012,10 +1046,7 @@ pub fn import_save_archive(
         }
     }
     if targets.len() != selected.len() {
-        return Err(
-            "Alguns locais do backup não puderam ser restaurados porque o jogo não está instalado."
-                .to_string(),
-        );
+        return Err(i18n::t(Msg::BackupGameNotInstalled, &[]));
     }
     let mut backups = Vec::new();
     for (game_id, location_ids) in by_game {
@@ -1031,10 +1062,10 @@ pub fn import_save_archive(
             "pre-import",
         )
         .map_err(|error| {
-            format!(
-                "A restauração foi cancelada porque o backup de segurança de {} falhou: {error}",
-                game.name
-            )
+            i18n::t_with(Msg::BackupSafetyBackupFailed, args![
+                "game" => game.name,
+                "error" => error,
+            ])
         })?;
         backups.push(version.id);
     }

@@ -21,8 +21,9 @@ import {
   inspectSaveArchive,
   pickArchiveDestination
 } from "../lib/api";
-import { formatAbsoluteDate, formatBytes, pluralize } from "../lib/format";
+import { formatAbsoluteDate, formatBytes } from "../lib/format";
 import { lockPageScroll } from "../lib/scrollLock";
+import { useI18n } from "../lib/i18n";
 
 type Notify = (kind: "success" | "error" | "info", title: string, description?: string) => void;
 
@@ -33,6 +34,7 @@ interface ExportProps {
 }
 
 export function ArchiveExportDialog({ games, onClose, onNotify }: ExportProps) {
+  const { t } = useI18n();
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
@@ -51,11 +53,11 @@ export function ArchiveExportDialog({ games, onClose, onNotify }: ExportProps) {
 
   async function runExport() {
     if (password !== confirm) {
-      onNotify("error", "As senhas não coincidem", "Confirme a senha antes de exportar.");
+      onNotify("error", t("archive.export.mismatchTitle"), t("archive.export.mismatchBody"));
       return;
     }
     if (password && password.length < 4) {
-      onNotify("error", "Senha muito curta", "Use pelo menos 4 caracteres ou deixe em branco.");
+      onNotify("error", t("archive.export.tooShortTitle"), t("archive.export.tooShortBody"));
       return;
     }
     const stamp = new Date().toISOString().slice(0, 10);
@@ -66,12 +68,16 @@ export function ArchiveExportDialog({ games, onClose, onNotify }: ExportProps) {
       const report = await exportSaveArchive(games.map((game) => game.id), destination, password || null);
       onNotify(
         "success",
-        "Backup criado",
-        `${pluralize(report.games, "jogo", "jogos")} · ${pluralize(report.files, "arquivo", "arquivos")} · ${formatBytes(report.bytes)}`
+        t("archive.export.doneTitle"),
+        t("archive.export.summary", {
+          games: t(report.games === 1 ? "archive.export.games_one" : "archive.export.games_other", { count: report.games }),
+          files: t(report.files === 1 ? "archive.export.files_one" : "archive.export.files_other", { count: report.files }),
+          size: formatBytes(report.bytes)
+        })
       );
       onClose();
     } catch (reason) {
-      onNotify("error", "Não foi possível exportar", typeof reason === "string" ? reason : undefined);
+      onNotify("error", t("archive.export.errorTitle"), typeof reason === "string" ? reason : undefined);
     } finally {
       setBusy(false);
     }
@@ -83,25 +89,25 @@ export function ArchiveExportDialog({ games, onClose, onNotify }: ExportProps) {
         <header className="archive-dialog__header">
           <span className="archive-dialog__icon"><FileArchive size={20} /></span>
           <div>
-            <span className="eyebrow">Backup offline</span>
-            <h2 id="archive-export-title">Exportar ZIP</h2>
-            <p>Leve seus saves para outro computador, com hash e senha opcional.</p>
+            <span className="eyebrow">{t("archive.export.eyebrow")}</span>
+            <h2 id="archive-export-title">{t("archive.export.title")}</h2>
+            <p>{t("archive.export.description")}</p>
           </div>
-          <button type="button" className="dialog-close" onClick={onClose} disabled={busy} aria-label="Fechar"><X size={19} /></button>
+          <button type="button" className="dialog-close" onClick={onClose} disabled={busy} aria-label={t("archive.export.close")}><X size={19} /></button>
         </header>
 
         <div className="archive-dialog__body">
           <div className="archive-summary">
             <span><Archive size={17} /></span>
             <div>
-              <strong>{pluralize(games.length, "jogo selecionado", "jogos selecionados")}</strong>
-              <small>{games.map((game) => game.name).slice(0, 4).join(", ")}{games.length > 4 ? ` e mais ${games.length - 4}` : ""}</small>
+              <strong>{t(games.length === 1 ? "archive.export.selected_one" : "archive.export.selected_other", { count: games.length })}</strong>
+              <small>{games.map((game) => game.name).slice(0, 4).join(", ")}{games.length > 4 ? t(games.length - 4 === 1 ? "archive.export.more_one" : "archive.export.more_other", { count: games.length - 4 }) : ""}</small>
             </div>
           </div>
 
           <div className="archive-features">
-            <span><ShieldCheck size={13} /> SHA-256 por arquivo</span>
-            <span><Lock size={13} /> AES-256 opcional</span>
+            <span><ShieldCheck size={13} /> {t("archive.export.sha256")}</span>
+            <span><Lock size={13} /> {t("archive.export.aes256")}</span>
             <span><PackageOpen size={13} /> manifest.json</span>
           </div>
 
@@ -109,32 +115,32 @@ export function ArchiveExportDialog({ games, onClose, onNotify }: ExportProps) {
             <div className="archive-password__heading">
               <span className="archive-password__icon"><KeyRound size={16} /></span>
               <div>
-                <strong>Proteção por senha</strong>
-                <span>Opcional. Sem a senha, o ZIP não pode ser aberto.</span>
+                <strong>{t("archive.export.passwordTitle")}</strong>
+                <span>{t("archive.export.passwordDescription")}</span>
               </div>
             </div>
             <div className="archive-password__fields">
               <label>
-                <span>Senha</span>
-                <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Deixe em branco para não proteger" autoComplete="new-password" />
+                <span>{t("archive.export.passwordLabel")}</span>
+                <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={t("archive.export.passwordPlaceholder")} autoComplete="new-password" />
               </label>
               <label>
-                <span>Confirmar senha</span>
-                <input type="password" value={confirm} onChange={(event) => setConfirm(event.target.value)} placeholder="Repita a senha" autoComplete="new-password" />
+                <span>{t("archive.export.confirmLabel")}</span>
+                <input type="password" value={confirm} onChange={(event) => setConfirm(event.target.value)} placeholder={t("archive.export.confirmPlaceholder")} autoComplete="new-password" />
               </label>
             </div>
           </div>
 
           <p className="archive-hint">
-            A restauração sempre cria um snapshot dos saves atuais antes de sobrescrever qualquer arquivo.
+            {t("archive.export.hint")}
           </p>
         </div>
 
         <footer className="archive-dialog__footer">
-          <button type="button" className="button button--ghost" onClick={onClose} disabled={busy}>Cancelar</button>
+          <button type="button" className="button button--ghost" onClick={onClose} disabled={busy}>{t("archive.export.cancel")}</button>
           <button type="button" className="button button--primary" onClick={() => void runExport()} disabled={busy}>
             {busy ? <LoaderCircle size={16} className="spin" /> : <Download size={16} />}
-            {busy ? "Gerando backup…" : "Escolher destino e exportar"}
+            {busy ? t("archive.export.running") : t("archive.export.submit")}
           </button>
         </footer>
       </section>
@@ -150,6 +156,7 @@ interface ImportProps {
 }
 
 export function ArchiveImportDialog({ path, onClose, onNotify, onImported }: ImportProps) {
+  const { t } = useI18n();
   const [preview, setPreview] = useState<ArchivePreview | null>(null);
   const [password, setPassword] = useState("");
   const [needsPassword, setNeedsPassword] = useState(false);
@@ -184,7 +191,7 @@ export function ArchiveImportDialog({ path, onClose, onNotify, onImported }: Imp
       setNeedsPassword(false);
       setSelected(new Set(result.games.flatMap((game) => game.locations.filter((location) => location.targetPath).map((location) => location.key))));
     } catch (reason) {
-      const message = typeof reason === "string" ? reason : "Não foi possível abrir o backup.";
+      const message = typeof reason === "string" ? reason : t("archive.import.openError");
       setError(message);
       if (message.toLowerCase().includes("senha")) {
         setNeedsPassword(true);
@@ -237,19 +244,23 @@ export function ArchiveImportDialog({ path, onClose, onNotify, onImported }: Imp
 
   async function runImport() {
     if (selected.size === 0) return;
-    if (!window.confirm(`Restaurar ${pluralize(selected.size, "local", "locais")}? Os saves atuais serão copiados para um snapshot antes.`)) return;
+    if (!window.confirm(t("archive.import.restoreLocationsConfirm", { locations: t(selected.size === 1 ? "archive.import.locations_one" : "archive.import.locations_other", { count: selected.size }) }))) return;
     setBusy(true);
     try {
       const report = await importSaveArchive(path, password || null, [...selected]);
       onNotify(
         "success",
-        "Backup restaurado",
-        `${pluralize(report.files, "arquivo", "arquivos")} em ${pluralize(report.locations, "local", "locais")} · ${pluralize(report.backups.length, "backup de segurança", "backups de segurança")}`
+        t("archive.import.restoredTitle"),
+        t("archive.import.restoredBody", {
+          files: t(report.files === 1 ? "archive.import.files_one" : "archive.import.files_other", { count: report.files }),
+          locations: t(report.locations === 1 ? "archive.import.locations_one" : "archive.import.locations_other", { count: report.locations }),
+          backups: t(report.backups.length === 1 ? "archive.import.backups_one" : "archive.import.backups_other", { count: report.backups.length })
+        })
       );
       await onImported();
       onClose();
     } catch (reason) {
-      onNotify("error", "Não foi possível restaurar", typeof reason === "string" ? reason : undefined);
+      onNotify("error", t("archive.import.restoreErrorTitle"), typeof reason === "string" ? reason : undefined);
     } finally {
       setBusy(false);
     }
@@ -261,55 +272,55 @@ export function ArchiveImportDialog({ path, onClose, onNotify, onImported }: Imp
         <header className="archive-dialog__header">
           <span className="archive-dialog__icon"><Upload size={20} /></span>
           <div>
-            <span className="eyebrow">Restauração offline</span>
-            <h2 id="archive-import-title">Importar ZIP</h2>
+            <span className="eyebrow">{t("archive.import.eyebrow")}</span>
+            <h2 id="archive-import-title">{t("archive.import.title")}</h2>
             <p className="archive-path" title={path}>{path}</p>
           </div>
-          <button type="button" className="dialog-close" onClick={onClose} disabled={busy} aria-label="Fechar"><X size={19} /></button>
+          <button type="button" className="dialog-close" onClick={onClose} disabled={busy} aria-label={t("archive.import.close")}><X size={19} /></button>
         </header>
 
         <div className="archive-dialog__body">
           {loading ? (
-            <div className="archive-loading"><LoaderCircle size={24} className="spin" /><p>Lendo o backup…</p></div>
+            <div className="archive-loading"><LoaderCircle size={24} className="spin" /><p>{t("archive.import.loading")}</p></div>
           ) : needsPassword && !preview ? (
             <div className="archive-password archive-password--gate">
               <span className="archive-password__icon"><Lock size={18} /></span>
               <div>
-                <strong>Backup protegido por senha</strong>
-                <span>Digite a senha usada ao exportar.</span>
+                <strong>{t("archive.import.gateTitle")}</strong>
+                <span>{t("archive.import.gateDescription")}</span>
               </div>
               <input
                 type="password"
                 value={password}
                 autoFocus
-                placeholder="Senha do backup"
+                placeholder={t("archive.import.gatePlaceholder")}
                 onChange={(event) => setPassword(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && password) void openArchive(password);
                 }}
               />
-              <button type="button" className="button button--primary button--small" disabled={!password} onClick={() => void openArchive(password)}>Abrir</button>
+              <button type="button" className="button button--primary button--small" disabled={!password} onClick={() => void openArchive(password)}>{t("archive.import.open")}</button>
               {error && <p className="archive-error">{error}</p>}
             </div>
           ) : error ? (
             <div className="archive-loading archive-loading--error">
               <AlertTriangle size={24} />
               <p>{error}</p>
-              <button type="button" className="button button--secondary button--small" onClick={() => void openArchive(password || null)}>Tentar de novo</button>
+              <button type="button" className="button button--secondary button--small" onClick={() => void openArchive(password || null)}>{t("common.retry")}</button>
             </div>
           ) : preview ? (
             <>
               <div className="archive-summary archive-summary--file">
                 <span><FileArchive size={17} /></span>
                 <div>
-                  <strong>{pluralize(preview.games.length, "jogo no backup", "jogos no backup")}</strong>
+                  <strong>{t(preview.games.length === 1 ? "archive.import.gamesInBackup_one" : "archive.import.gamesInBackup_other", { count: preview.games.length })}</strong>
                   <small>
-                    Criado {formatAbsoluteDate(preview.createdAt)}
-                    {preview.encrypted ? " · protegido com AES-256" : " · sem senha"}
+                    {t("archive.import.createdAt", { when: formatAbsoluteDate(preview.createdAt) })}
+                    {preview.encrypted ? t("archive.import.encrypted") : t("archive.import.notEncrypted")}
                   </small>
                 </div>
                 <button type="button" className="archive-select-all" onClick={() => setSelected(selected.size === selectableKeys.length ? new Set() : new Set(selectableKeys))}>
-                  {selected.size === selectableKeys.length ? "Desmarcar tudo" : "Selecionar tudo"}
+                  {selected.size === selectableKeys.length ? t("archive.import.deselectAll") : t("archive.import.selectAll")}
                 </button>
               </div>
 
@@ -325,21 +336,21 @@ export function ArchiveImportDialog({ path, onClose, onNotify, onImported }: Imp
                         </span>
                         <div>
                           <strong>{game.name}</strong>
-                          <span>{game.launcher} · {pluralize(game.locations.length, "local", "locais")}</span>
+                          <span>{game.launcher} · {t(game.locations.length === 1 ? "archive.import.locations_one" : "archive.import.locations_other", { count: game.locations.length })}</span>
                         </div>
-                        {!game.installed && <span className="archive-badge archive-badge--warn"><AlertTriangle size={11} /> Não instalado</span>}
+                        {!game.installed && <span className="archive-badge archive-badge--warn"><AlertTriangle size={11} /> {t("archive.import.notInstalled")}</span>}
                         <ChevronDown size={15} className="archive-game__chevron" />
                       </button>
                       <div className="archive-location-list">
                         {game.locations.map((location) => (
                           <div className={`archive-location ${location.targetPath ? "" : "is-disabled"}`} key={location.key}>
-                            <button type="button" className={`save-check ${selected.has(location.key) ? "is-on" : ""}`} onClick={() => toggleKey(location.key)} disabled={!location.targetPath} aria-label={`Selecionar ${location.label}`}>
+                            <button type="button" className={`save-check ${selected.has(location.key) ? "is-on" : ""}`} onClick={() => toggleKey(location.key)} disabled={!location.targetPath} aria-label={t("archive.import.selectLocationAriaLabel", { label: location.label })}>
                               <span className="save-location__mark">{selected.has(location.key) && <Check size={12} />}</span>
                             </button>
                             <div className="archive-location__main">
                               <strong>{location.label}</strong>
-                              <code title={location.targetPath ?? location.originalPath}>{location.targetPath ?? "Destino não encontrado neste PC"}</code>
-                              <span>{pluralize(location.fileCount, "arquivo", "arquivos")} · {formatBytes(location.bytes)}</span>
+                              <code title={location.targetPath ?? location.originalPath}>{location.targetPath ?? t("archive.import.targetMissing")}</code>
+                              <span>{t(location.fileCount === 1 ? "archive.import.files_one" : "archive.import.files_other", { count: location.fileCount })} · {formatBytes(location.bytes)}</span>
                             </div>
                           </div>
                         ))}
@@ -350,18 +361,18 @@ export function ArchiveImportDialog({ path, onClose, onNotify, onImported }: Imp
               </div>
 
               <div className="archive-total">
-                <strong>{pluralize(selected.size, "local selecionado", "locais selecionados")}</strong>
-                <span>{pluralize(totals.files, "arquivo", "arquivos")} · {formatBytes(totals.bytes)}</span>
+                <strong>{t(selected.size === 1 ? "archive.import.selectedLocations_one" : "archive.import.selectedLocations_other", { count: selected.size })}</strong>
+                <span>{t(totals.files === 1 ? "archive.import.files_one" : "archive.import.files_other", { count: totals.files })} · {formatBytes(totals.bytes)}</span>
               </div>
             </>
           ) : null}
         </div>
 
         <footer className="archive-dialog__footer">
-          <button type="button" className="button button--ghost" onClick={onClose} disabled={busy}>Cancelar</button>
+          <button type="button" className="button button--ghost" onClick={onClose} disabled={busy}>{t("archive.import.cancel")}</button>
           <button type="button" className="button button--primary" onClick={() => void runImport()} disabled={busy || !preview || selected.size === 0}>
             {busy ? <LoaderCircle size={16} className="spin" /> : <Upload size={16} />}
-            {busy ? "Restaurando…" : "Restaurar selecionados"}
+            {busy ? t("archive.import.restoring") : t("archive.import.restore")}
           </button>
         </footer>
       </section>

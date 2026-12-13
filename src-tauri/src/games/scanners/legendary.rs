@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::args;
 use crate::games::model::{Game, Launcher};
 use crate::games::{util, ScanOutcome};
+use crate::i18n::{self, Msg};
 
 pub fn scan(outcome: &mut ScanOutcome) {
     let Some(path) = installed_file() else {
@@ -23,7 +25,10 @@ pub fn scan(outcome: &mut ScanOutcome) {
         }
         Err(error) => outcome.warn(
             Launcher::Legendary,
-            format!("Lista do Legendary ignorada ({}): {error}", path.display()),
+            i18n::t_with(Msg::ScannerLegendarySkipped, args![
+                "path" => path.display(),
+                "error" => error,
+            ]),
         ),
     }
 }
@@ -41,10 +46,10 @@ fn installed_file() -> Option<PathBuf> {
 
 pub fn parse_installed(contents: &str) -> Result<Vec<Game>, String> {
     let value: Value =
-        serde_json::from_str(contents).map_err(|error| format!("JSON inválido: {error}"))?;
+        serde_json::from_str(contents).map_err(|error| i18n::t_error(Msg::ScannerJsonInvalid, &error))?;
     let object = value
         .as_object()
-        .ok_or_else(|| "lista do Legendary não é um objeto".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::ScannerLegendaryListInvalid, &[]))?;
 
     let mut games = Vec::new();
     for (app_name, entry) in object {

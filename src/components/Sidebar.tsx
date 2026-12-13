@@ -7,6 +7,7 @@ import {
   Sparkles
 } from "lucide-react";
 import { Brand } from "./Brand";
+import { useI18n } from "../lib/i18n";
 
 export type Page = "library" | "steam" | "settings";
 
@@ -19,19 +20,21 @@ interface SidebarProps {
 }
 
 export function Sidebar({ page, onNavigate, gameCount, onBackupZip, onCloud }: SidebarProps) {
+  const { t } = useI18n();
+
   return (
     <aside className="sidebar">
       <Brand />
 
-      <div className="sidebar-section-label">Biblioteca</div>
-      <nav className="sidebar-nav" aria-label="Navegação principal">
+      <div className="sidebar-section-label">{t("sidebar.section.library")}</div>
+      <nav className="sidebar-nav" aria-label={t("sidebar.nav.ariaLabel")}>
         <button
           type="button"
           className={`nav-item ${page === "library" ? "is-active" : ""}`}
           onClick={() => onNavigate("library")}
         >
           <LibraryBig size={18} />
-          <span>Meus jogos</span>
+          <span>{t("sidebar.nav.games")}</span>
           <span className="nav-count">{gameCount}</span>
         </button>
 
@@ -41,17 +44,27 @@ export function Sidebar({ page, onNavigate, gameCount, onBackupZip, onCloud }: S
           onClick={() => onNavigate("steam")}
         >
           <Gamepad2 size={18} />
-          <span>Atalhos Steam</span>
+          <span>{t("sidebar.nav.steam")}</span>
         </button>
 
-        <button type="button" className="nav-item" onClick={onCloud} aria-label="Sincronização">
+        <button
+          type="button"
+          className="nav-item"
+          onClick={onCloud}
+          aria-label={t("sidebar.nav.syncAriaLabel")}
+        >
           <Cloud size={18} />
-          <span>Sincronização</span>
+          <span>{t("sidebar.nav.sync")}</span>
         </button>
 
-        <button type="button" className="nav-item" onClick={onBackupZip} aria-label="Backup ZIP">
+        <button
+          type="button"
+          className="nav-item"
+          onClick={onBackupZip}
+          aria-label={t("sidebar.nav.backupAriaLabel")}
+        >
           <FolderInput size={18} />
-          <span>Backup ZIP</span>
+          <span>{t("sidebar.nav.backup")}</span>
         </button>
       </nav>
 
@@ -60,10 +73,10 @@ export function Sidebar({ page, onNavigate, gameCount, onBackupZip, onCloud }: S
       <div className="build-card">
         <div className="build-card__top">
           <span className="build-icon"><Sparkles size={15} /></span>
-          <span>Versão 1.0</span>
+          <span>{t("sidebar.build.version")}</span>
         </div>
-        <strong>Tudo pronto</strong>
-        <p>Capas, atalhos Steam, saves na nuvem e backup ZIP.</p>
+        <strong>{t("sidebar.build.ready")}</strong>
+        <p>{t("sidebar.build.description")}</p>
         <div className="build-progress">
           <span style={{ width: "100%" }} />
         </div>
@@ -75,7 +88,7 @@ export function Sidebar({ page, onNavigate, gameCount, onBackupZip, onCloud }: S
         onClick={() => onNavigate("settings")}
       >
         <Settings2 size={18} />
-        <span>Configurações</span>
+        <span>{t("sidebar.nav.settings")}</span>
       </button>
       <div className="sidebar-version">GameSync v{__APP_VERSION__}</div>
     </aside>

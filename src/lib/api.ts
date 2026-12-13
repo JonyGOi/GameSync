@@ -509,6 +509,16 @@ export async function completeOnboarding(): Promise<AppConfig> {
   return invoke<AppConfig>("complete_onboarding");
 }
 
+/// Guarda o idioma escolhido em Configurações (`null` = seguir o sistema).
+export async function saveLanguage(language: string | null): Promise<AppConfig> {
+  if (!isTauri) {
+    demoConfig.language = language;
+    await delay(120);
+    return demoConfig;
+  }
+  return invoke<AppConfig>("save_language", { language });
+}
+
 export async function clearGameArtwork(gameId: string): Promise<ScanReport> {
   if (!isTauri) {
     await delay(220);

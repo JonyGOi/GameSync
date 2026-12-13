@@ -1,7 +1,9 @@
 use std::path::Path;
 
+use crate::args;
 use crate::games::model::{Game, Launcher};
 use crate::games::{util, ScanOutcome};
+use crate::i18n::{self, Msg};
 
 pub fn scan(manual_folders: &[String], outcome: &mut ScanOutcome) {
     for folder in manual_folders {
@@ -9,7 +11,7 @@ pub fn scan(manual_folders: &[String], outcome: &mut ScanOutcome) {
         let Some(path) = util::existing_dir(path) else {
             outcome.warn(
                 Launcher::Manual,
-                format!("Pasta manual não encontrada: {folder}"),
+                i18n::t_with(Msg::ScannerManualFolderNotFound, args!["folder" => folder]),
             );
             continue;
         };

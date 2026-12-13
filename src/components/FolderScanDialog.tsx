@@ -13,8 +13,8 @@ import {
 } from "lucide-react";
 import type { FolderScanCandidate, FolderScanReport, Game, ScanReport } from "../types";
 import { addManualFolders, scanGameFolder, pickFolder } from "../lib/api";
-import { pluralize } from "../lib/format";
 import { lockPageScroll } from "../lib/scrollLock";
+import { useI18n } from "../lib/i18n";
 
 type Notify = (kind: "success" | "error" | "info", title: string, description?: string) => void;
 
@@ -36,13 +36,14 @@ function executableName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-function errorMessage(error: unknown): string {
+function errorMessage(error: unknown, fallback: string): string {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
-  return "Não foi possível concluir a varredura.";
+  return fallback;
 }
 
 export function FolderScanDialog({ games, onClose, onAdded, onNotify }: FolderScanDialogProps) {
+  const { t } = useI18n();
   const [path, setPath] = useState<string | null>(null);
   const [report, setReport] = useState<FolderScanReport | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -102,7 +103,7 @@ export function FolderScanDialog({ games, onClose, onAdded, onNotify }: FolderSc
         )
       );
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(errorMessage(reason, t("folderScan.scanError")));
     } finally {
       setScanning(false);
     }
@@ -115,7 +116,7 @@ export function FolderScanDialog({ games, onClose, onAdded, onNotify }: FolderSc
       if (!folder) return;
       await runScan(folder);
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(errorMessage(reason, t("folderScan.scanError")));
     }
   }
 
@@ -149,9 +150,9 @@ export function FolderScanDialog({ games, onClose, onAdded, onNotify }: FolderSc
       const nextReport = await addManualFolders(chosen.map((game) => game.path));
       onAdded(nextReport, chosen.length);
     } catch (reason) {
-      const message = errorMessage(reason);
+      const message = errorMessage(reason, t("folderScan.scanError"));
       setError(message);
-      onNotify("error", "Não foi possível adicionar os jogos", message);
+      onNotify("error", t("folderScan.addErrorTitle"), message);
     } finally {
       setAdding(false);
     }
@@ -169,11 +170,11 @@ export function FolderScanDialog({ games, onClose, onAdded, onNotify }: FolderSc
         <header className="folder-scan-dialog__header">
           <span className="folder-scan-dialog__icon"><Folder size={21} /></span>
           <div>
-            <span className="eyebrow">Descoberta de jogos</span>
-            <h2 id="folder-scan-title">Varrer uma pasta</h2>
-            <p>Escolha onde ficam seus jogos. O GameSync encontra cada pasta de jogo e deixa você escolher o que adicionar.</p>
+            <span className="eyebrow">{t("folderScan.eyebrow")}</span>
+            <h2 id="folder-scan-title">{t("folderScan.title")}</h2>
+            <p>{t("folderScan.description")}</p>
           </div>
-          <button type="button" className="dialog-close" onClick={onClose} disabled={busy} aria-label="Fechar">
+          <button type="button" className="dialog-close" onClick={onClose} disabled={busy} aria-label={t("folderScan.close")}>
             <X size={19} />
           </button>
         </header>
@@ -182,15 +183,14 @@ export function FolderScanDialog({ games, onClose, onAdded, onNotify }: FolderSc
           {!path ? (
             <div className="folder-scan-intro">
               <span className="folder-scan-intro__art"><FolderPlus size={32} /><Search size={17} /></span>
-              <h3>Onde estão seus jogos?</h3>
+              <h3>{t("folderScan.intro.title")}</h3>
               <p>
-                Selecione uma pasta como <code>D:\Games</code>, <code>D:\SteamLibrary\steamapps\common</code> ou uma pasta de jogos portáteis.
-                A varredura desce até 6 níveis e reconhece executáveis de jogos.
+                {t("folderScan.intro.bodyBefore")} <code>D:\Games</code>, <code>D:\SteamLibrary\steamapps\common</code> {t("folderScan.intro.bodyMiddle")}
               </p>
               <div className="folder-scan-intro__tips">
-                <span><Check size={13} /> Steam, Epic, GOG e jogos portáteis</span>
-                <span><Check size={13} /> Você revisa e escolhe antes de adicionar</span>
-                <span><Check size={13} /> Nada é alterado durante a varredura</span>
+                <span><Check size={13} /> {t("folderScan.intro.tipSources")}</span>
+                <span><Check size={13} /> {t("folderScan.intro.tipReview")}</span>
+                <span><Check size={13} /> {t("folderScan.intro.tipReadOnly")}</span>
               </div>
               {error && (
                 <div className="folder-scan-error" role="alert">
@@ -209,24 +209,24 @@ export function FolderScanDialog({ games, onClose, onAdded, onNotify }: FolderSc
                 </div>
                 <button type="button" className="button button--ghost button--small" onClick={() => void chooseFolder()} disabled={busy}>
                   <RefreshCw size={14} />
-                  Trocar
+                  {t("folderScan.change")}
                 </button>
               </div>
 
               {scanning ? (
                 <div className="folder-scan-progress" role="status">
                   <span className="folder-scan-progress__spinner"><LoaderCircle size={27} className="spin" /></span>
-                  <strong>Procurando jogos…</strong>
-                  <p>Visitando subpastas e identificando executáveis. Pastas muito grandes podem levar alguns segundos.</p>
+                  <strong>{t("folderScan.progress.title")}</strong>
+                  <p>{t("folderScan.progress.description")}</p>
                   <div className="folder-scan-progress__bar"><span /></div>
                 </div>
               ) : error ? (
                 <div className="folder-scan-failure" role="alert">
                   <span><AlertTriangle size={24} /></span>
-                  <strong>A varredura não terminou</strong>
+                  <strong>{t("folderScan.failure.title")}</strong>
                   <p>{error}</p>
                   <button type="button" className="button button--secondary" onClick={() => void chooseFolder()}>
-                    Escolher outra pasta
+                    {t("folderScan.failure.chooseOther")}
                   </button>
                 </div>
               ) : report ? (
@@ -234,31 +234,31 @@ export function FolderScanDialog({ games, onClose, onAdded, onNotify }: FolderSc
                   <div className="folder-scan-summary">
                     <span className="folder-scan-summary__icon"><Gamepad2 size={18} /></span>
                     <div>
-                      <strong>{pluralize(report.games.length, "jogo encontrado", "jogos encontrados")}</strong>
+                      <strong>{t(report.games.length === 1 ? "folderScan.summary.gamesFound_one" : "folderScan.summary.gamesFound_other", { count: report.games.length })}</strong>
                       <span>
-                        {pluralize(report.scannedDirectories, "pasta visitada", "pastas visitadas")}
-                        {existingCount > 0 ? ` · ${existingCount} já na biblioteca` : ""}
+                        {t(report.scannedDirectories === 1 ? "folderScan.summary.foldersVisited_one" : "folderScan.summary.foldersVisited_other", { count: report.scannedDirectories })}
+                        {existingCount > 0 ? t("folderScan.summary.alreadyInLibrary", { count: existingCount }) : ""}
                       </span>
                     </div>
-                    {report.games.length > 0 && <span className="folder-scan-summary__badge">Revise a lista</span>}
+                    {report.games.length > 0 && <span className="folder-scan-summary__badge">{t("folderScan.summary.review")}</span>}
                   </div>
 
                   {report.truncated && (
                     <div className="folder-scan-notice">
                       <AlertTriangle size={15} />
-                      <span>A varredura atingiu o limite de segurança. Escolha uma pasta mais específica para ver todos os jogos.</span>
+                      <span>{t("folderScan.truncated")}</span>
                     </div>
                   )}
 
                   {report.games.length === 0 ? (
                     <div className="folder-scan-empty">
                       <span><Search size={26} /></span>
-                      <h3>Nenhum jogo nesta pasta</h3>
+                      <h3>{t("folderScan.empty.title")}</h3>
                       <p>
-                        Tente a pasta que contém as subpastas dos jogos, não a pasta interna de um jogo. Executáveis muito pequenos e instaladores são ignorados.
+                        {t("folderScan.empty.description")}
                       </p>
                       <button type="button" className="button button--secondary" onClick={() => void chooseFolder()}>
-                        Escolher outra pasta
+                        {t("folderScan.empty.chooseOther")}
                       </button>
                     </div>
                   ) : (
@@ -270,21 +270,21 @@ export function FolderScanDialog({ games, onClose, onAdded, onNotify }: FolderSc
                             type="search"
                             value={query}
                             onChange={(event) => setQuery(event.target.value)}
-                            placeholder="Filtrar por nome, pasta ou executável…"
-                            aria-label="Filtrar jogos encontrados"
+                            placeholder={t("folderScan.searchPlaceholder")}
+                            aria-label={t("folderScan.searchAriaLabel")}
                           />
                           {query && (
-                            <button type="button" onClick={() => setQuery("")} aria-label="Limpar filtro">
+                            <button type="button" onClick={() => setQuery("")} aria-label={t("folderScan.clearFilter")}>
                               <X size={13} />
                             </button>
                           )}
                         </label>
                         <button type="button" className="folder-scan-select-all" onClick={toggleVisible} disabled={selectableFiltered.length === 0}>
-                          {allVisibleSelected ? "Desmarcar" : "Selecionar todos"}
+                          {allVisibleSelected ? t("folderScan.deselectAll") : t("folderScan.selectAll")}
                         </button>
                       </div>
 
-                      <div className="folder-scan-list" aria-label="Jogos encontrados">
+                      <div className="folder-scan-list" aria-label={t("folderScan.listAriaLabel")}>
                         {filtered.map((candidate) => {
                           const exists = existingPaths.has(normalizePath(candidate.path));
                           const checked = selected.has(candidate.path);
@@ -305,7 +305,7 @@ export function FolderScanDialog({ games, onClose, onAdded, onNotify }: FolderSc
                                 <span className="folder-scan-result__title">
                                   <strong>{candidate.name}</strong>
                                   <span className="folder-scan-kind">{candidate.kind}</span>
-                                  {exists && <span className="folder-scan-existing">Já na biblioteca</span>}
+                                  {exists && <span className="folder-scan-existing">{t("folderScan.alreadyInLibrary")}</span>}
                                 </span>
                                 <code title={candidate.path}>{candidate.path}</code>
                                 <small>{executableName(candidate.executable)}</small>
@@ -315,7 +315,7 @@ export function FolderScanDialog({ games, onClose, onAdded, onNotify }: FolderSc
                         })}
                         {filtered.length === 0 && (
                           <div className="folder-scan-no-filter">
-                            Nenhum jogo corresponde a “{query}”.
+                            {t("folderScan.noFilterMatch", { query })}
                           </div>
                         )}
                       </div>
@@ -330,19 +330,19 @@ export function FolderScanDialog({ games, onClose, onAdded, onNotify }: FolderSc
         <footer className="folder-scan-dialog__footer">
           <span className="folder-scan-dialog__hint">
             {selectableCount > 0 ? (
-              <><Sparkles size={14} /> {pluralize(selectableCount, "jogo novo disponível", "jogos novos disponíveis")}</>
+              <><Sparkles size={14} /> {t(selectableCount === 1 ? "folderScan.newGames_one" : "folderScan.newGames_other", { count: selectableCount })}</>
             ) : (
-              "Os jogos escolhidos entram como pastas manuais."
+              t("folderScan.hint")
             )}
           </span>
           <div className="folder-scan-dialog__actions">
             <button type="button" className="button button--ghost" onClick={onClose} disabled={busy}>
-              Cancelar
+              {t("folderScan.cancel")}
             </button>
             {!path ? (
               <button type="button" className="button button--primary" onClick={() => void chooseFolder()} disabled={busy}>
                 <FolderPlus size={16} />
-                Escolher pasta
+                {t("folderScan.chooseFolder")}
               </button>
             ) : (
               <button
@@ -353,10 +353,10 @@ export function FolderScanDialog({ games, onClose, onAdded, onNotify }: FolderSc
               >
                 {adding ? <LoaderCircle size={16} className="spin" /> : <FolderPlus size={16} />}
                 {adding
-                  ? "Adicionando…"
+                  ? t("folderScan.adding")
                   : selected.size > 0
-                    ? `Adicionar ${pluralize(selected.size, "jogo", "jogos")}`
-                    : "Adicionar jogos"}
+                    ? t(selected.size === 1 ? "folderScan.addCount_one" : "folderScan.addCount_other", { count: selected.size })
+                    : t("folderScan.addGames")}
               </button>
             )}
           </div>

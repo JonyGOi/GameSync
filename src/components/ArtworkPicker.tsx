@@ -26,6 +26,7 @@ import {
   steamGridDbGallery
 } from "../lib/api";
 import { lockPageScroll } from "../lib/scrollLock";
+import { useI18n } from "../lib/i18n";
 
 interface ArtworkPickerProps {
   game: Game;
@@ -33,22 +34,18 @@ interface ArtworkPickerProps {
   onApplied: (message: string) => void;
 }
 
-const KINDS: { id: ArtworkKind; label: string; hint: string }[] = [
-  { id: "grid", label: "Capas", hint: "600 × 900" },
-  { id: "hero", label: "Heroes", hint: "1920 × 620" },
-  { id: "logo", label: "Logos", hint: "transparente" },
-  { id: "icon", label: "Ícones", hint: "512 × 512" }
-];
+const KINDS: ArtworkKind[] = ["grid", "hero", "logo", "icon"];
 
 const STYLES = ["alternate", "no_logo", "material", "blur", "official"];
 
-function messageOf(error: unknown): string {
+function messageOf(error: unknown, fallback: string): string {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
-  return "Não foi possível falar com a SteamGridDB.";
+  return fallback;
 }
 
 export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState(game.name);
   const [results, setResults] = useState<ArtworkSourceMatch[]>([]);
   const [selectedMatch, setSelectedMatch] = useState<ArtworkSourceMatch | null>(null);
@@ -85,7 +82,7 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
 
   async function runSearch(term: string, pickFirst: boolean = false) {
     if (term.trim().length < 2) {
-      setError("Digite pelo menos dois caracteres para buscar.");
+      setError(t("artwork.minChars"));
       return;
     }
     setSearching(true);
@@ -96,10 +93,10 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
       if (pickFirst && found.length > 0) {
         await loadMatch(found[0]);
       } else if (found.length === 0) {
-        setError("Nenhum jogo encontrado na Steam, GOG ou Wikipedia. Tente outro nome.");
+        setError(t("artwork.noResults"));
       }
     } catch (reason) {
-      setError(messageOf(reason));
+      setError(messageOf(reason, t("artwork.sourceError")));
     } finally {
       setSearching(false);
     }
@@ -121,7 +118,7 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
       );
       if (firstKind) setTab(firstKind);
     } catch (reason) {
-      setError(messageOf(reason));
+      setError(messageOf(reason, t("artwork.sourceError")));
     } finally {
       setLoading(false);
     }
@@ -140,7 +137,7 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
       });
       setAssets((current) => ({ ...current, [tab]: filtered }));
     } catch (reason) {
-      setError(messageOf(reason));
+      setError(messageOf(reason, t("artwork.sourceError")));
     } finally {
       setLoading(false);
     }
@@ -162,10 +159,8 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
 
   const chosenSummary = useMemo(
     () =>
-      (["grid", "hero", "logo", "icon"] as ArtworkKind[])
-        .filter((kind) => selection[kind])
-        .map((kind) => KINDS.find((item) => item.id === kind)?.label ?? kind),
-    [selection]
+      KINDS.filter((kind) => selection[kind]).map((kind) => t(`artwork.kinds.${kind}`)),
+    [selection, t]
   );
 
   async function applySelected() {
@@ -188,7 +183,7 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
       onApplied(`Artes de ${selectedMatch.source} aplicadas a ${game.name}.`);
       onClose();
     } catch (reason) {
-      setError(messageOf(reason));
+      setError(messageOf(reason, t("artwork.sourceError")));
     } finally {
       setApplying(false);
     }
@@ -209,13 +204,13 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
             imageId: assets[kind][0].id,
             url: assets[kind][0].url
           }));
-        if (choices.length === 0) throw new Error("Nenhuma arte disponível nesta fonte.");
+        if (choices.length === 0) throw new Error(t("artwork.noneAvailable"));
         await applyExternalArtwork(game.id, selectedMatch.source, choices);
       }
-      onApplied(`Melhores artes de ${selectedMatch.source} aplicadas a ${game.name}.`);
+      onApplied(t("artwork.appliedBest", { source: selectedMatch.source, name: game.name }));
       onClose();
     } catch (reason) {
-      setError(messageOf(reason));
+      setError(messageOf(reason, t("artwork.sourceError")));
     } finally {
       setApplying(false);
     }
@@ -232,15 +227,15 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
       >
         <header className="artwork-dialog__header">
           <div>
-            <div className="eyebrow">Artes do jogo</div>
-            <h2 id="artwork-dialog-title">Galeria de {game.name}</h2>
+            <div className="eyebrow">{t("artwork.eyebrow")}</div>
+            <h2 id="artwork-dialog-title">{t("artwork.title", { name: game.name })}</h2>
             <p>
               {selectedMatch
-                ? `Fonte: ${selectedMatch.source} · ${selectedMatch.name}`
-                : "Busque o jogo para carregar as artes."}
+                ? t("artwork.sourceLine", { source: selectedMatch.source, name: selectedMatch.name })
+                : t("artwork.sourceHint")}
             </p>
           </div>
-          <button type="button" className="dialog-close dialog-close--static" onClick={onClose} disabled={applying} aria-label="Fechar">
+          <button type="button" className="dialog-close dialog-close--static" onClick={onClose} disabled={applying} aria-label={t("artwork.close")}>
             <X size={19} />
           </button>
         </header>
@@ -254,8 +249,8 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !searching) void runSearch(query, true);
               }}
-              placeholder="Nome do jogo (Steam, GOG ou Wikipedia)"
-              aria-label="Buscar jogo em fontes de artes"
+              placeholder={t("artwork.searchPlaceholder")}
+              aria-label={t("artwork.searchAriaLabel")}
             />
           </div>
           <button
@@ -265,7 +260,7 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
             disabled={searching || loading}
           >
             {searching ? <LoaderCircle size={15} className="spin" /> : <Search size={15} />}
-            Buscar
+            {t("artwork.search")}
           </button>
         </div>
 
@@ -302,23 +297,23 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={tab === kind.id}
-                    key={kind.id}
-                    className={`artwork-tab ${tab === kind.id ? "is-active" : ""}`}
-                    onClick={() => setTab(kind.id)}
+                    aria-selected={tab === kind}
+                    key={kind}
+                    className={`artwork-tab ${tab === kind ? "is-active" : ""}`}
+                    onClick={() => setTab(kind)}
                   >
-                    {kind.label}
-                    <span>{(assets[kind.id] ?? []).length}</span>
-                    {selection[kind.id] && <Check size={13} />}
+                    {t(`artwork.kinds.${kind}`)}
+                    <span>{(assets[kind] ?? []).length}</span>
+                    {selection[kind] && <Check size={13} />}
                   </button>
                 ))}
               </div>
-              <span className="artwork-hint">{KINDS.find((item) => item.id === tab)?.hint}</span>
+              <span className="artwork-hint">{t(`artwork.hints.${tab}`)}</span>
             </div>
 
             {gameId && (
             <div className="artwork-filters">
-              <span className="artwork-filters__label">Estilo</span>
+              <span className="artwork-filters__label">{t("artwork.styleLabel")}</span>
               {STYLES.map((style) => (
                 <button
                   type="button"
@@ -326,28 +321,28 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
                   className={`filter-chip ${styles.includes(style) ? "is-active" : ""}`}
                   onClick={() => toggleStyle(style)}
                 >
-                  {style === "no_logo" ? "sem logo" : style}
+                  {style === "no_logo" ? t("artwork.styles.noLogo") : style}
                 </button>
               ))}
               <label className="artwork-safe">
                 <input type="checkbox" checked={safeOnly} onChange={(event) => setSafeOnly(event.target.checked)} />
-                Ocultar conteúdo sensível
+                {t("artwork.hideSensitive")}
               </label>
               <button type="button" className="button button--ghost button--tiny" onClick={() => void applyFilters()} disabled={loading}>
-                Aplicar filtros
+                {t("artwork.applyFilters")}
               </button>
             </div>
             )}
 
             <div className={`artwork-grid artwork-grid--${tab}`} aria-busy={loading}>
               {loading && visibleAssets.length === 0 && (
-                <div className="artwork-loading"><LoaderCircle size={22} className="spin" /> Carregando artes…</div>
+                <div className="artwork-loading"><LoaderCircle size={22} className="spin" /> {t("artwork.loading")}</div>
               )}
               {!loading && visibleAssets.length === 0 && (
                 <div className="artwork-empty">
                   <ImageIcon size={24} />
-                  <strong>Nenhuma arte neste filtro</strong>
-                  <p>{gameId ? "Desmarque estilos ou reative conteúdo sensível para ver mais opções." : "Tente outra fonte ou outro nome para este jogo."}</p>
+                  <strong>{t("artwork.emptyTitle")}</strong>
+                  <p>{gameId ? t("artwork.emptyHint") : t("artwork.emptySourceHint")}</p>
                 </div>
               )}
               {visibleAssets.map((asset) => {
@@ -359,7 +354,12 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
                     className={`artwork-tile ${active ? "is-selected" : ""}`}
                     onClick={() => choose(asset)}
                     aria-pressed={active}
-                    title={`${asset.style || "arte"} · ${asset.width}×${asset.height} · ${asset.upvotes} votos`}
+                    title={t("artwork.tileTitle", {
+                      style: asset.style || t("artwork.unnamedArtwork"),
+                      width: asset.width,
+                      height: asset.height,
+                      upvotes: asset.upvotes
+                    })}
                   >
                     <img
                       src={artworkUrl(asset.thumb || asset.url) ?? undefined}
@@ -369,7 +369,7 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
                     />
                     <span className="artwork-tile__meta">
                       <span>{asset.width}×{asset.height}</span>
-                      <span>{asset.style || "oficial"}</span>
+                      <span>{asset.style || t("artwork.official")}</span>
                     </span>
                     {active && <span className="artwork-tile__check"><Check size={15} /></span>}
                   </button>
@@ -382,30 +382,30 @@ export function ArtworkPicker({ game, onClose, onApplied }: ArtworkPickerProps) 
         {!selectedMatch && !loading && (
           <div className="artwork-intro">
             <Wand2 size={26} />
-            <strong>Encontre a arte perfeita</strong>
-            <p>Busque pelo nome, escolha grids, heroes, logos e ícones e envie tudo para a Steam.</p>
+            <strong>{t("artwork.introTitle")}</strong>
+            <p>{t("artwork.introBody")}</p>
           </div>
         )}
 
         <footer className="artwork-dialog__footer">
           <div className="artwork-picked">
             {selectedCount > 0 ? (
-              <><Sparkles size={15} /> {selectedCount} arte(s): {chosenSummary.join(", ")}</>
+              <><Sparkles size={15} /> {t(selectedCount === 1 ? "artwork.picked_one" : "artwork.picked_other", { count: selectedCount, kinds: chosenSummary.join(", ") })}</>
             ) : (
-              <span>Selecione uma arte de cada tipo. As outras permanecem como estão.</span>
+              <span>{t("artwork.pickHint")}</span>
             )}
           </div>
           <div className="artwork-dialog__actions">
             <button type="button" className="button button--secondary" onClick={onClose} disabled={applying}>
-              Cancelar
+              {t("artwork.cancel")}
             </button>
             <button type="button" className="button button--secondary" onClick={() => void applyBest()} disabled={!selectedMatch || loading || applying}>
               {applying ? <LoaderCircle size={15} className="spin" /> : <Wand2 size={15} />}
-              Melhor automática
+              {t("artwork.applyBest")}
             </button>
             <button type="button" className="button button--primary" onClick={() => void applySelected()} disabled={!selectedMatch || selectedCount === 0 || applying}>
               {applying ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}
-              Aplicar seleção
+              {t("artwork.applySelected")}
             </button>
           </div>
         </footer>

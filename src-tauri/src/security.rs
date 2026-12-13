@@ -1,27 +1,27 @@
 use keyring::Entry;
 
+use crate::i18n::{self, Msg};
+
 const SERVICE: &str = "io.gamesync.desktop";
 const STEAMGRIDDB_KEY: &str = "steamgriddb-api-key";
 const CLOUD_CREDENTIALS: &str = "cloud-provider-credentials";
 
 fn entry(name: &str) -> Result<Entry, String> {
     Entry::new(SERVICE, name)
-        .map_err(|error| format!("Não foi possível acessar o cofre do sistema: {error}"))
+        .map_err(|error| i18n::t_error(Msg::SecurityVaultAccessFailed, &error))
 }
 
 pub fn set_secret(name: &str, value: &str) -> Result<(), String> {
     entry(name)?
         .set_password(value)
-        .map_err(|error| format!("Não foi possível guardar a credencial no cofre: {error}"))
+        .map_err(|error| i18n::t_error(Msg::SecurityVaultStoreFailed, &error))
 }
 
 pub fn get_secret(name: &str) -> Result<Option<String>, String> {
     match entry(name)?.get_password() {
         Ok(value) => Ok(Some(value)),
         Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(format!(
-            "Não foi possível ler a credencial do cofre: {error}"
-        )),
+        Err(error) => Err(i18n::t_error(Msg::SecurityVaultReadFailed, &error)),
     }
 }
 
@@ -29,9 +29,7 @@ pub fn delete_secret(name: &str) -> Result<(), String> {
     match entry(name)?.delete_credential() {
         Ok(()) => Ok(()),
         Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(format!(
-            "Não foi possível remover a credencial do cofre: {error}"
-        )),
+        Err(error) => Err(i18n::t_error(Msg::SecurityVaultDeleteFailed, &error)),
     }
 }
 
@@ -45,7 +43,7 @@ pub fn set_steamgriddb_key(key: &str) -> Result<(), String> {
         || key.len() > 256
         || !key.chars().all(|character| character.is_ascii_graphic())
     {
-        return Err("A chave da SteamGridDB parece inválida.".to_string());
+        return Err(i18n::t(Msg::SecuritySgdbKeyInvalid, &[]));
     }
     set_secret(STEAMGRIDDB_KEY, key)
 }

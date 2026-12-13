@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::args;
 use crate::games::model::{Game, Launcher};
 use crate::games::{util, ScanOutcome};
+use crate::i18n::{self, Msg};
 
 pub fn scan(outcome: &mut ScanOutcome) {
     let Some(manifests) = manifests_directory() else {
@@ -33,7 +35,10 @@ pub fn scan(outcome: &mut ScanOutcome) {
                 log::warn!("Manifesto Epic inválido {:?}: {error}", path);
                 outcome.warn(
                     Launcher::Epic,
-                    format!("Manifesto Epic ignorado ({}): {error}", path.display()),
+                    i18n::t_with(Msg::ScannerEpicManifestSkipped, args![
+                        "path" => path.display(),
+                        "error" => error,
+                    ]),
                 );
             }
         }
@@ -60,10 +65,10 @@ fn manifests_directory() -> Option<PathBuf> {
 
 pub fn parse_manifest(contents: &str) -> Result<Option<Game>, String> {
     let value: Value =
-        serde_json::from_str(contents).map_err(|error| format!("JSON inválido: {error}"))?;
+        serde_json::from_str(contents).map_err(|error| i18n::t_error(Msg::ScannerJsonInvalid, &error))?;
     let object = value
         .as_object()
-        .ok_or_else(|| "manifesto Epic não é um objeto".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::ScannerEpicManifestInvalid, &[]))?;
 
     if object
         .get("bIsIncompleteInstall")

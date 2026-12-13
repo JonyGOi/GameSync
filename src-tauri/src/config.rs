@@ -4,6 +4,9 @@ use std::fs;
 use std::path::PathBuf;
 use tauri::AppHandle;
 
+use crate::args;
+use crate::i18n::{self, Msg};
+
 pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,6 +24,9 @@ pub struct AppConfig {
     /// Quando esta configuração foi gravada pela última vez (RFC 3339). Usado
     /// para decidir quem vence ao sincronizar a configuração pelo Drive.
     pub updated_at: Option<String>,
+    /// Idioma escolhido à mão nas configurações. `None` = nunca escolheu, então
+    /// o app segue o idioma do sistema operacional.
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -224,6 +230,7 @@ impl Default for AppConfig {
             archive: ArchiveConfig::default(),
             onboarding_completed: false,
             updated_at: None,
+            language: None,
         }
     }
 }
@@ -241,10 +248,14 @@ pub fn load(app: &AppHandle) -> Result<AppConfig, String> {
     if !path.exists() {
         return Ok(AppConfig::default());
     }
-    let contents = fs::read_to_string(&path)
-        .map_err(|error| format!("Não foi possível ler {}: {error}", path.display()))?;
+    let contents = fs::read_to_string(&path).map_err(|error| {
+        i18n::t_with(Msg::ConfigReadFailed, args![
+            "path" => path.display(),
+            "error" => error,
+        ])
+    })?;
     let mut config: AppConfig = serde_json::from_str(&contents)
-        .map_err(|error| format!("O arquivo de configuração está inválido: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ConfigInvalid, &error))?;
     config.schema_version = CONFIG_SCHEMA_VERSION;
     config.cloud.keep_versions = config.cloud.keep_versions.clamp(1, 5);
     Ok(config)
@@ -266,16 +277,15 @@ fn write(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
     let path = config_path(app)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
-            .map_err(|error| format!("Não foi possível criar a pasta de configuração: {error}"))?;
+            .map_err(|error| i18n::t_error(Msg::ConfigDirCreateFailed, &error))?;
     }
     let temporary = path.with_extension("json.tmp");
     let json = serde_json::to_string_pretty(config)
-        .map_err(|error| format!("Não foi possível serializar a configuração: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ConfigSerializeFailed, &error))?;
     fs::write(&temporary, json)
-        .map_err(|error| format!("Não foi possível gravar a configuração: {error}"))?;
-    fs::rename(&temporary, &path).map_err(|error| {
-        format!("Não foi possível concluir a gravação da configuração: {error}")
-    })?;
+        .map_err(|error| i18n::t_error(Msg::ConfigWriteFailed, &error))?;
+    fs::rename(&temporary, &path)
+        .map_err(|error| i18n::t_error(Msg::ConfigFinishWriteFailed, &error))?;
     Ok(())
 }
 

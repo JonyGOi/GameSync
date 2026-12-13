@@ -4,8 +4,10 @@ use std::process::Command;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
+use crate::args;
 use crate::config::CloudConfig;
 use crate::games::Game;
+use crate::i18n::{self, Msg};
 use crate::saves::{load_index, load_snapshot, save_index, versions_root};
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,11 +112,9 @@ fn remote_root(config: &CloudConfig) -> Result<String, String> {
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| "Configure o remote do rclone, por exemplo gdrive:.".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::CloudRemoteMissing, &[]))?;
     if !remote.contains(':') {
-        return Err(
-            "O remote precisa incluir o nome configurado no rclone (ex.: gdrive:).".to_string(),
-        );
+        return Err(i18n::t(Msg::CloudRemoteInvalid, &[]));
     }
     let folder = config.folder.trim().trim_matches('/');
     let folder = if folder.is_empty() {
@@ -169,15 +169,14 @@ fn hide_console_window(_command: &mut Command) {}
 fn extract_oauth_token(output: &str) -> Result<serde_json::Value, String> {
     let start = output
         .find('{')
-        .ok_or_else(|| "O rclone não retornou o token de autorização.".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::CloudTokenMissing, &[]))?;
     let end = output
         .rfind('}')
-        .ok_or_else(|| "Token de autorização incompleto.".to_string())?;
-    let token: serde_json::Value = serde_json::from_str(&output[start..=end]).map_err(|error| {
-        format!("Não foi possível interpretar o token do Google Drive: {error}")
-    })?;
+        .ok_or_else(|| i18n::t(Msg::CloudTokenIncomplete, &[]))?;
+    let token: serde_json::Value = serde_json::from_str(&output[start..=end])
+        .map_err(|error| i18n::t_error(Msg::CloudDriveTokenParseFailed, &error))?;
     if token.get("access_token").is_none() && token.get("refresh_token").is_none() {
-        return Err("O Google não devolveu um token válido.".to_string());
+        return Err(i18n::t(Msg::CloudGoogleNoToken, &[]));
     }
     Ok(token)
 }
@@ -223,15 +222,10 @@ pub fn authorize_google_drive(
         .as_deref()
         .is_some_and(|value| !value.trim().is_empty())
     {
-        return Err(
-            "Remova o caminho de configuração personalizada do rclone para usar a conexão automática."
-                .to_string(),
-        );
+        return Err(i18n::t(Msg::CloudRcloneCustomConfig, &[]));
     }
-    let binary = locate_binary(app, config).ok_or_else(|| {
-        "O rclone não foi encontrado. Instale o rclone ou use a versão portátil do GameSync."
-            .to_string()
-    })?;
+    let binary =
+        locate_binary(app, config).ok_or_else(|| i18n::t(Msg::CloudRcloneNotFoundPortable, &[]))?;
     // O rclone v1.76 tem a porta 53682 fixa no código e não aceita outra, então
     // não dá para "trocar de porta": o jeito é liberá-la antes de cada tentativa.
     // Tentativas anteriores deixam o rclone vivo depois que a janela fecha, e
@@ -244,17 +238,17 @@ pub fn authorize_google_drive(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     hide_console_window(&mut command);
-    let mut child = command.spawn().map_err(|error| {
-        format!("Não foi possível iniciar a conexão com o Google Drive: {error}")
-    })?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| i18n::t_error(Msg::CloudDriveStartFailed, &error))?;
     let mut stdout = child
         .stdout
         .take()
-        .ok_or_else(|| "Não foi possível ler a autorização do rclone.".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::CloudRcloneReadAuth, &[]))?;
     let mut stderr = child
         .stderr
         .take()
-        .ok_or_else(|| "Não foi possível acompanhar a autorização do rclone.".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::CloudRcloneFollowAuth, &[]))?;
     let stdout_reader = std::thread::spawn(move || {
         use std::io::Read;
         let mut output = String::new();
@@ -292,22 +286,18 @@ pub fn authorize_google_drive(
             Ok(Some(_)) => break,
             Ok(None) if started.elapsed() > std::time::Duration::from_secs(300) => {
                 kill_tree(&mut child);
-                return Err(
-                    "A autorização do Google Drive expirou. Tente conectar novamente.".to_string(),
-                );
+                return Err(i18n::t(Msg::CloudDriveExpired, &[]));
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(200)),
             Err(error) => {
                 kill_tree(&mut child);
-                return Err(format!(
-                    "Falha ao acompanhar a autorização do Google: {error}"
-                ));
+                return Err(i18n::t_error(Msg::CloudGoogleFollowAuthFailed, &error));
             }
         }
     }
     let status = child
         .wait()
-        .map_err(|error| format!("Falha ao concluir a autorização do Google: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::CloudGoogleFinishAuthFailed, &error))?;
     let stdout = stdout_reader.join().unwrap_or_default();
     let stderr = stderr_reader.join().unwrap_or_default();
     if !status.success() {
@@ -318,23 +308,13 @@ pub fn authorize_google_drive(
             // As tentativas antigas do próprio rclone já são encerradas antes
             // de começar; se ainda assim falhar, quem ocupa a porta é outro
             // programa e a mensagem precisa dizer isso.
-            return Err(
-                "Outro programa está usando a porta 53682, que o Google exige para o login. \
-                 Feche esse programa (ou reinicie o computador) e tente de novo."
-                    .to_string(),
-            );
+            return Err(i18n::t_with(Msg::CloudPortBusy, args!["port" => AUTH_PORT]));
         }
         if detail.contains("rate_limit_exceeded") {
-            return Err(
-                "O Google bloqueou temporariamente o login automático (erro 403: rate_limit_exceeded). \
-                 Esse limite é do aplicativo público usado pelo rclone, não da sua conta. \
-                 Aguarde algumas horas e tente de novo. Em Avançado, você também pode usar uma \
-                 configuração própria do rclone se já tiver uma."
-                    .to_string(),
-            );
+            return Err(i18n::t(Msg::CloudRateLimited, &[]));
         }
         let detail: String = stderr.trim().chars().take(700).collect();
-        return Err(format!("O Google Drive não autorizou a conexão. {detail}"));
+        return Err(i18n::t_with(Msg::CloudDriveNotAuthorized, args!["detail" => detail]));
     }
     extract_oauth_token(&stdout)
 }
@@ -468,10 +448,8 @@ pub fn remove_google_drive_token() -> Result<(), String> {
 }
 
 fn run(app: &AppHandle, config: &CloudConfig, arguments: &[String]) -> Result<String, String> {
-    let binary = locate_binary(app, config).ok_or_else(|| {
-        "O rclone não foi encontrado. Instale o rclone ou informe o caminho nas configurações."
-            .to_string()
-    })?;
+    let binary =
+        locate_binary(app, config).ok_or_else(|| i18n::t(Msg::CloudRcloneNotFoundSettings, &[]))?;
     let mut command = Command::new(&binary);
     command.args(arguments);
     hide_console_window(&mut command);
@@ -487,14 +465,12 @@ fn run(app: &AppHandle, config: &CloudConfig, arguments: &[String]) -> Result<St
         // tem o remote do GameSync, e o erro final ("didn't find section in
         // config file") esconde a causa real: não há credencial guardada.
         let contents = crate::security::cloud_credentials()?.ok_or_else(|| {
-            "Nenhuma credencial da nuvem está guardada. Conecte o Google Drive ou \
-             importe uma configuração do rclone."
-                .to_string()
+            i18n::t(Msg::CloudCredentialsMissing, &[])
         })?;
         let path =
             std::env::temp_dir().join(format!("gamesync-rclone-{}.conf", uuid::Uuid::new_v4()));
         std::fs::write(&path, contents).map_err(|error| {
-            format!("Não foi possível preparar a configuração temporária do rclone: {error}")
+            i18n::t_error(Msg::CloudRcloneTempConfigFailed, &error)
         })?;
         command.arg("--config").arg(&path);
         temporary_config = Some(path);
@@ -506,12 +482,12 @@ fn run(app: &AppHandle, config: &CloudConfig, arguments: &[String]) -> Result<St
     if let Some(path) = temporary_config {
         let _ = std::fs::remove_file(path);
     }
-    let output = output.map_err(|error| format!("Não foi possível executar o rclone: {error}"))?;
+    let output = output.map_err(|error| i18n::t_error(Msg::CloudRcloneRunFailed, &error))?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if !output.status.success() {
         let detail = if stderr.is_empty() { stdout } else { stderr };
-        return Err(format!("O rclone falhou: {detail}"));
+        return Err(i18n::t_with(Msg::CloudRcloneFailed, args!["detail" => detail]));
     }
     Ok(stdout)
 }
@@ -578,7 +554,7 @@ pub fn status(app: &AppHandle, config: &CloudConfig, game: Option<&Game>) -> Clo
             version: None,
             remote: config.remote.clone(),
             configured: false,
-            message: "rclone não encontrado. Instale o rclone e reinicie o GameSync.".to_string(),
+            message: i18n::t(Msg::CloudRcloneNotFoundRestart, &[]),
             versions: Vec::new(),
             latest_local: None,
             conflict: false,
@@ -644,7 +620,7 @@ pub fn upload_version(
     force: bool,
 ) -> Result<CloudStatus, String> {
     if !config.enabled {
-        return Err("Ative a sincronização na nuvem nas configurações.".to_string());
+        return Err(i18n::t(Msg::CloudDisabled, &[]));
     }
     // A checagem de conflito exige uma consulta ao Drive. No backup completo o
     // envio é forçado, então essa consulta seria só espera: cada ida ao
@@ -667,7 +643,7 @@ pub fn upload_version(
     }
     let local_dir = versions_root(app)?.join(version_id);
     if !local_dir.join("snapshot.json").is_file() {
-        return Err("A versão local não foi encontrada.".to_string());
+        return Err(i18n::t(Msg::CloudVersionLocalMissing, &[]));
     }
     let target = format!("{}/{version_id}", game_remote(config, game)?);
     run(
@@ -703,11 +679,11 @@ pub fn download_version(
         .chars()
         .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
     {
-        return Err("Versão remota inválida.".to_string());
+        return Err(i18n::t(Msg::CloudVersionRemoteInvalid, &[]));
     }
     let destination = versions_root(app)?.join(version_id);
     if destination.exists() {
-        return Err("Esta versão já existe localmente.".to_string());
+        return Err(i18n::t(Msg::CloudVersionAlreadyLocal, &[]));
     }
     let source = format!("{}/{version_id}", game_remote(config, game)?);
     run(
@@ -722,7 +698,7 @@ pub fn download_version(
     let record = load_snapshot(app, version_id)?;
     if record.version.game_id != game.id {
         let _ = std::fs::remove_dir_all(&destination);
-        return Err("A versão baixada pertence a outro jogo.".to_string());
+        return Err(i18n::t(Msg::CloudVersionOtherGame, &[]));
     }
     let mut index = load_index(app)?;
     if !index
@@ -800,7 +776,7 @@ pub struct ConfigSyncReport {
 pub fn upload_config(app: &AppHandle, config: &CloudConfig) -> Result<ConfigSyncReport, String> {
     let path = crate::config::config_path(app)?;
     if !path.is_file() {
-        return Err("A configuração local ainda não existe.".to_string());
+        return Err(i18n::t(Msg::CloudConfigLocalMissing, &[]));
     }
     let local = crate::config::load(app)?;
     run(
@@ -817,7 +793,7 @@ pub fn upload_config(app: &AppHandle, config: &CloudConfig) -> Result<ConfigSync
         applied: false,
         remote_updated_at: local.updated_at.clone(),
         local_updated_at: local.updated_at,
-        message: "Configuração enviada para o Drive.".to_string(),
+        message: i18n::t(Msg::CloudConfigPushed, &[]),
     })
 }
 
@@ -845,16 +821,16 @@ pub fn download_config(app: &AppHandle, config: &CloudConfig) -> Result<ConfigSy
                 applied: false,
                 remote_updated_at: None,
                 local_updated_at: crate::config::load(app).ok().and_then(|c| c.updated_at),
-                message: "Ainda não há configuração no Drive.".to_string(),
+                message: i18n::t(Msg::CloudConfigNotOnDrive, &[]),
             });
         }
         return Err(error);
     }
     let contents = std::fs::read_to_string(&temporary)
-        .map_err(|error| format!("Não foi possível ler a configuração baixada: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::CloudConfigReadDownloadedFailed, &error))?;
     let remote: crate::config::AppConfig = serde_json::from_str(&contents).map_err(|error| {
         let _ = std::fs::remove_file(&temporary);
-        format!("A configuração no Drive está inválida: {error}")
+        i18n::t_error(Msg::CloudConfigDriveInvalid, &error)
     })?;
     let local = crate::config::load(app)?;
     let remote_time = remote.updated_at.clone();
@@ -867,7 +843,7 @@ pub fn download_config(app: &AppHandle, config: &CloudConfig) -> Result<ConfigSy
             applied: false,
             remote_updated_at: remote_time,
             local_updated_at: local_time,
-            message: "A configuração local já é a mais nova.".to_string(),
+            message: i18n::t(Msg::CloudConfigLocalNewest, &[]),
         });
     }
     // Guarda a anterior como rede de segurança e troca.
@@ -880,7 +856,7 @@ pub fn download_config(app: &AppHandle, config: &CloudConfig) -> Result<ConfigSy
         applied: true,
         remote_updated_at: remote_time,
         local_updated_at: local_time,
-        message: "Configuração do Drive aplicada neste computador.".to_string(),
+        message: i18n::t(Msg::CloudConfigApplied, &[]),
     })
 }
 
@@ -923,7 +899,10 @@ pub fn backup_all_saves(app: &AppHandle) -> Result<BackupAllReport, String> {
         let saves = match crate::saves::inspect_game(app, &config, game) {
             Ok(saves) => saves,
             Err(error) => {
-                report.failures.push(format!("{}: {error}", game.name));
+                report.failures.push(i18n::t_with(
+                    Msg::CloudBackupGameFailed,
+                    args!["game" => game.name, "error" => error],
+                ));
                 continue;
             }
         };
@@ -947,7 +926,10 @@ pub fn backup_all_saves(app: &AppHandle) -> Result<BackupAllReport, String> {
         ) {
             Ok(version) => version,
             Err(error) => {
-                report.failures.push(format!("{}: {error}", game.name));
+                report.failures.push(i18n::t_with(
+                    Msg::CloudBackupGameFailed,
+                    args!["game" => game.name, "error" => error],
+                ));
                 continue;
             }
         };
@@ -983,7 +965,10 @@ pub fn backup_all_saves(app: &AppHandle) -> Result<BackupAllReport, String> {
         for (nome, saida) in resultado.into_inner().unwrap_or_default() {
             match saida {
                 Ok(()) => report.uploaded += 1,
-                Err(error) => report.failures.push(format!("{nome} (Drive): {error}")),
+                Err(error) => report.failures.push(i18n::t_with(
+                    Msg::CloudBackupGameFailedDrive,
+                    args!["game" => nome, "error" => error],
+                )),
             }
         }
     }
@@ -991,7 +976,7 @@ pub fn backup_all_saves(app: &AppHandle) -> Result<BackupAllReport, String> {
         if let Err(error) = upload_config(app, &config.cloud) {
             report
                 .failures
-                .push(format!("configuração (Drive): {error}"));
+                .push(i18n::t_error(Msg::CloudBackupAllConfigError, &error));
         }
     }
     Ok(report)

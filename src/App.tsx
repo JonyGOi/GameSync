@@ -29,6 +29,8 @@ import { EmptyState } from "./components/EmptyState";
 import { SettingsPage } from "./components/SettingsPage";
 import { ArtworkPicker } from "./components/ArtworkPicker";
 import { SteamPage } from "./components/SteamPage";
+import { SteamRestartBanner } from "./components/SteamRestartBanner";
+import { t, useI18n } from "./lib/i18n";
 import { SaveManager } from "./components/SaveManager";
 import { ArchiveExportDialog, ArchiveImportDialog } from "./components/ArchiveDialog";
 import { FolderScanDialog } from "./components/FolderScanDialog";
@@ -54,7 +56,7 @@ import {
   steamGridDbStatus,
   steamShortcutStatus
 } from "./lib/api";
-import { formatRelativeDate, pluralize } from "./lib/format";
+import { formatRelativeDate } from "./lib/format";
 import {
   LAUNCHERS,
   launcherInfo,
@@ -93,10 +95,11 @@ function normalizeSearch(value: string): string {
 function errorMessage(error: unknown): string {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
-  return "Algo deu errado. Tente novamente.";
+  return t("common.unknownError");
 }
 
 export default function App() {
+  const { t } = useI18n();
   const [page, setPage] = useState<Page>("library");
   const [report, setReport] = useState<ScanReport | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -121,6 +124,9 @@ export default function App() {
   const [integrationBusy, setIntegrationBusy] = useState(false);
   // Qual ação de atalho está rodando, para mostrar o giro no botão.
   const [steamBusy, setSteamBusy] = useState<"add" | "remove" | null>(null);
+  // Quando um atalho foi gravado e a Steam ainda não foi reiniciada. Guarda o
+  // horário para o aviso do canto aparecer só quando há algo a carregar.
+  const [steamPendingSince, setSteamPendingSince] = useState<number | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [archiveExportOpen, setArchiveExportOpen] = useState(false);
   const [archiveImportPath, setArchiveImportPath] = useState<string | null>(null);
@@ -164,8 +170,8 @@ export default function App() {
           await loadLibrary();
           pushToast(
             "info",
-            "Configuração sincronizada",
-            "Os ajustes guardados no Drive foram aplicados neste computador."
+            t("app.configSynced.title"),
+            t("app.configSynced.body")
           );
         } catch {
           /* sem configuração nova: segue com a local */
@@ -205,14 +211,17 @@ export default function App() {
       if (!initial) {
         pushToast(
           "success",
-          "Biblioteca atualizada",
-          `${pluralize(nextReport.games.length, "jogo encontrado", "jogos encontrados")}.`
+          t("app.libraryUpdated.title"),
+          t(
+            nextReport.games.length === 1 ? "app.libraryUpdated.body_one" : "app.libraryUpdated.body_other",
+            { count: nextReport.games.length }
+          )
         );
       }
     } catch (reason) {
       const message = errorMessage(reason);
       setError(message);
-      if (!initial) pushToast("error", "Não foi possível escanear", message);
+      if (!initial) pushToast("error", t("app.scanError.title"), message);
     } finally {
       setLoading(false);
       setBusy(false);
@@ -256,7 +265,7 @@ export default function App() {
       const entries = await savesOverview();
       setSaveOverviewIds(new Set(entries.map((entry) => entry.gameId)));
     } catch (reason) {
-      pushToast("error", "Não foi possível verificar os saves", errorMessage(reason));
+      pushToast("error", t("app.savesCheckError.title"), errorMessage(reason));
     } finally {
       setOverviewLoading(false);
     }
@@ -273,7 +282,7 @@ export default function App() {
       setReport(nextReport);
       setConfig(await getConfig());
     } catch (reason) {
-      pushToast("error", "Não foi possível atualizar", errorMessage(reason));
+      pushToast("error", t("app.updateError.title"), errorMessage(reason));
     }
   }
 
@@ -291,25 +300,27 @@ export default function App() {
         // Nada foi gravado: explicar o motivo em vez de dizer que deu certo.
         pushToast(
           "info",
-          "Nenhum atalho foi criado",
+          t("app.steamNone.title"),
           result.noExecutable.length > 0
-            ? `Não foi possível localizar o executável de ${result.noExecutable.join(", ")}.`
+            ? t("app.steamNone.noExecutable", { list: result.noExecutable.join(", ") })
             : result.alreadySteam.length > 0
-              ? "O jogo já está na Steam."
-              : "Nenhum jogo pôde ser adicionado."
+              ? t("app.steamNone.already")
+              : t("app.steamNone.body")
         );
         return;
       }
-      const gravado = `${game.name} já pode ser aberto pela Steam${result.backupPath ? " · backup criado" : ""}.`;
-      // Com a Steam aberta o arquivo é gravado, mas ela só relê ao iniciar —
-      // sem esse aviso o atalho "não aparece" e parece que nada foi feito.
-      pushToast(
-        "success",
-        steamInfo.steamRunning ? "Atalho criado — reinicie a Steam" : "Atalho criado na Steam",
-        steamInfo.steamRunning
-          ? `${gravado} Feche e abra a Steam para o atalho aparecer na biblioteca.`
-          : gravado
-      );
+      const gravado = result.backupPath
+        ? t("app.shortcutSaved.bodyWithBackup", { name: game.name })
+        : t("app.shortcutSaved.body", { name: game.name });
+      // Com a Steam aberta o arquivo é gravado, mas ela só relê ao iniciar.
+      // O aviso vermelho do canto assume daqui, porque fica na tela: um toast
+      // que some em 4 s não é visto por quem está adicionando vários jogos.
+      if (steamInfo.steamRunning) {
+        setSteamPendingSince(Date.now());
+        pushToast("success", t("app.shortcutSaved.title"), gravado);
+      } else {
+        pushToast("success", t("app.shortcutCreated.title"), gravado);
+      }
       // Artes agora que o atalho já está gravado: se a internet falhar, o
       // atalho continua funcionando e o usuário é avisado.
       void addGamesToSteam([game.id], true)
@@ -318,13 +329,13 @@ export default function App() {
           void refreshLibrary();
           pushToast(
             "success",
-            "Artes enviadas para a Steam",
-            `${game.name} recebeu capa, hero, logo e ícone na grade da Steam.`
+            t("app.artworkSent.title"),
+            t("app.artworkSent.body", { name: game.name })
           );
         })
         .catch(() => undefined);
     } catch (reason) {
-      pushToast("error", "Não foi possível criar o atalho", errorMessage(reason));
+      pushToast("error", t("app.shortcutError.title"), errorMessage(reason));
     } finally {
       setSteamBusy(null);
       setIntegrationBusy(false);
@@ -338,13 +349,13 @@ export default function App() {
       await refreshLibrary();
       pushToast(
         "success",
-        report.applied.length > 0 ? "Artes baixadas" : "Arte já estava completa",
+        report.applied.length > 0 ? t("app.artworkApplied.title") : t("app.artworkComplete.title"),
         report.applied.length > 0
           ? `${game.name}: ${report.applied.join(", ")} · fonte ${report.source} (${report.matchName}).`
           : `${game.name} já está com as artes disponíveis aplicadas na Steam.`
       );
     } catch (reason) {
-      pushToast("error", "Não foi possível baixar as artes", errorMessage(reason));
+      pushToast("error", t("app.artworkError.title"), errorMessage(reason));
     } finally {
       setIntegrationBusy(false);
     }
@@ -353,21 +364,22 @@ export default function App() {
 
   async function downloadAllCovers() {
     setBulkArtworkBusy(true);
-    setArtworkProgress({ current: 0, total: 0, game: "Preparando a biblioteca" });
+    setArtworkProgress({ current: 0, total: 0, game: t("app.bulkPreparing") });
     try {
       const result = await autoApplyAllCovers();
       setReport(result.report);
       const description =
         result.total === 0
-          ? `${pluralize(result.skipped, "jogo já estava", "jogos já estavam")} com capa.`
-          : `${pluralize(result.downloaded, "capa baixada", "capas baixadas")} de ${pluralize(result.total, "jogo sem capa", "jogos sem capa")}.${result.failed > 0 ? ` ${result.failed} não foram encontradas.` : ""}`;
+          ? t("app.bulkDone.allHad", { count: result.skipped })
+          : t("app.bulkDone.downloaded", { count: result.downloaded, total: result.total }) +
+            (result.failed > 0 ? ` ${t("app.bulkDone.failed", { count: result.failed })}` : "");
       pushToast(
         result.failed > 0 && result.downloaded === 0 ? "info" : "success",
-        "Capas automáticas concluídas",
+        t("app.bulkDone.title"),
         result.errors.length > 0 ? `${description} ${result.errors[0]}` : description
       );
     } catch (reason) {
-      pushToast("error", "Não foi possível baixar todas as capas", errorMessage(reason));
+      pushToast("error", t("app.bulkError.title"), errorMessage(reason));
     } finally {
       setBulkArtworkBusy(false);
       setArtworkProgress(null);
@@ -388,9 +400,9 @@ export default function App() {
       await removeGamesFromSteam([game.id]);
       setShortcuts(await listSteamShortcuts());
       setSteamStatus(await steamShortcutStatus());
-      pushToast("success", "Atalho removido", `${game.name} saiu da biblioteca da Steam.`);
+      pushToast("success", t("app.shortcutRemoved.title"), t("app.shortcutRemoved.body", { name: game.name }));
     } catch (reason) {
-      pushToast("error", "Não foi possível remover o atalho", errorMessage(reason));
+      pushToast("error", t("app.shortcutRemoveError.title"), errorMessage(reason));
     } finally {
       setSteamBusy(null);
       setIntegrationBusy(false);
@@ -405,9 +417,9 @@ export default function App() {
       setConfig(nextConfig);
       setSelectedGame(null);
       setReport(await scanGames());
-      pushToast("success", "Jogo oculto", `${game.name} saiu da biblioteca. Você pode mostrar de novo em Configurações.`);
+      pushToast("success", t("app.gameHidden.title"), t("app.gameHidden.body", { name: game.name }));
     } catch (reason) {
-      pushToast("error", "Não foi possível ocultar", errorMessage(reason));
+      pushToast("error", t("app.hideError.title"), errorMessage(reason));
     } finally {
       setIntegrationBusy(false);
     }
@@ -419,9 +431,9 @@ export default function App() {
       const nextConfig = await clearHiddenGames();
       setConfig(nextConfig);
       setReport(await scanGames());
-      pushToast("success", "Biblioteca restaurada", "Todos os jogos ocultos voltaram a aparecer.");
+      pushToast("success", t("app.libraryRestored.title"), t("app.libraryRestored.body"));
     } catch (reason) {
-      pushToast("error", "Não foi possível restaurar", errorMessage(reason));
+      pushToast("error", t("app.restoreError.title"), errorMessage(reason));
     } finally {
       setIntegrationBusy(false);
     }
@@ -433,9 +445,9 @@ export default function App() {
     try {
       const nextReport = await clearGameArtwork(game.id);
       setReport(nextReport);
-      pushToast("success", "Arte restaurada", "A capa automática voltou a ser usada.");
+      pushToast("success", t("app.artworkRestored.title"), t("app.artworkRestored.body"));
     } catch (reason) {
-      pushToast("error", "Não foi possível restaurar", errorMessage(reason));
+      pushToast("error", t("app.restoreError.title"), errorMessage(reason));
     } finally {
       setIntegrationBusy(false);
     }
@@ -455,8 +467,8 @@ export default function App() {
     if (!isTauri) {
       pushToast(
         "info",
-        "Disponível no app desktop",
-        "A janela de seleção de pastas é aberta pelo Tauri, fora do navegador de preview."
+        t("app.desktopOnly.title"),
+        t("app.desktopOnly.body")
       );
       return;
     }
@@ -469,11 +481,11 @@ export default function App() {
       setConfig(await getConfig());
       pushToast(
         "success",
-        "Pasta adicionada",
-        pluralize(paths.length, "nova pasta na biblioteca", "novas pastas na biblioteca") + "."
+        t("app.folderAdded.title"),
+        t(paths.length === 1 ? "app.folderAdded.body_one" : "app.folderAdded.body_other", { count: paths.length })
       );
     } catch (reason) {
-      pushToast("error", "Não foi possível adicionar a pasta", errorMessage(reason));
+      pushToast("error", t("app.folderAddError.title"), errorMessage(reason));
     } finally {
       setBusy(false);
     }
@@ -489,21 +501,21 @@ export default function App() {
     }
     pushToast(
       "success",
-      "Jogos adicionados",
-      `${pluralize(count, "jogo entrou", "jogos entraram")} na biblioteca. Abra um jogo para localizar e proteger os saves.`
+      t("app.gamesAdded.title"),
+      t(count === 1 ? "app.gamesAdded.body_one" : "app.gamesAdded.body_other", { count })
     );
   }
 
   async function handleRemoveFolder(path: string) {
-    if (!window.confirm(`Remover a pasta manual "${path}" da biblioteca?`)) return;
+    if (!window.confirm(t("app.removeFolderConfirm", { path }))) return;
     setBusy(true);
     try {
       const nextReport = await removeManualFolder(path);
       setReport(nextReport);
       setConfig(await getConfig());
-      pushToast("success", "Pasta removida", "A biblioteca foi atualizada.");
+      pushToast("success", t("app.folderRemoved.title"), t("app.folderRemoved.body"));
     } catch (reason) {
-      pushToast("error", "Não foi possível remover a pasta", errorMessage(reason));
+      pushToast("error", t("app.folderRemoveError.title"), errorMessage(reason));
     } finally {
       setBusy(false);
     }
@@ -581,15 +593,15 @@ export default function App() {
   }
 
   async function handleRemoveAllShortcuts() {
-    if (!window.confirm("Remover todos os atalhos criados pelo GameSync na Steam? Jogos nativos não serão tocados.")) return;
+    if (!window.confirm(t("app.removeAllConfirm"))) return;
     setIntegrationBusy(true);
     try {
       const result = await removeOwnedSteamShortcuts();
       setShortcuts([]);
       setSteamStatus(await steamShortcutStatus());
-      pushToast("success", "Atalhos removidos", `${pluralize(result.removed, "atalho removido", "atalhos removidos")} da Steam.`);
+      pushToast("success", t("app.shortcutsRemoved.title"), t(result.removed === 1 ? "app.shortcutsRemoved.body_one" : "app.shortcutsRemoved.body_other", { count: result.removed }));
     } catch (reason) {
-      pushToast("error", "Não foi possível remover", errorMessage(reason));
+      pushToast("error", t("app.removeError.title"), errorMessage(reason));
     } finally {
       setIntegrationBusy(false);
     }
@@ -610,23 +622,22 @@ export default function App() {
           <div className="library-page">
             <header className="library-header">
               <div className="header-topline">
-                <span className="eyebrow">Biblioteca local</span>
+                <span className="eyebrow">{t("library.eyebrow")}</span>
                 <span className="header-status">
                   <span className={`status-dot ${busy ? "is-pulsing" : ""}`} />
-                  {report ? `Atualizada ${formatRelativeDate(report.scannedAt)}` : "Preparando varredura"}
+                  {report ? t("library.updatedAt", { when: formatRelativeDate(report.scannedAt) }) : t("library.preparing")}
                 </span>
               </div>
 
               <div className="header-main-row">
                 <div className="header-copy">
                   <h1>
-                    Todos os seus jogos,
+                    {t("library.heroLine1")}
                     <br />
-                    <span>um só lugar.</span>
+                    <span>{t("library.heroLine2")}</span>
                   </h1>
                   <p className="page-subtitle">
-                    O GameSync encontra suas instalações, identifica o launcher e
-                    prepara tudo para as capas e atalhos da Steam.
+                    {t("library.heroSubtitle")}
                   </p>
                 </div>
 
@@ -638,7 +649,7 @@ export default function App() {
                     disabled={busy}
                   >
                     <Upload size={17} />
-                    Importar ZIP
+                    {t("library.actions.import")}
                   </button>
                   <button
                     type="button"
@@ -647,7 +658,7 @@ export default function App() {
                     disabled={busy}
                   >
                     <Folder size={17} />
-                    Varrer pasta
+                    {t("library.actions.scanFolder")}
                   </button>
                   <button
                     type="button"
@@ -656,7 +667,7 @@ export default function App() {
                     disabled={busy}
                   >
                     <FolderPlus size={17} />
-                    Adicionar pasta
+                    {t("library.actions.addFolder")}
                   </button>
                   <button
                     type="button"
@@ -665,7 +676,7 @@ export default function App() {
                     disabled={busy}
                   >
                     {busy ? <LoaderCircle size={17} className="spin" /> : <RefreshCw size={17} />}
-                    {busy ? "Escaneando" : "Escanear jogos"}
+                    {busy ? t("library.actions.scanning") : t("library.actions.scan")}
                   </button>
                 </div>
               </div>
@@ -675,21 +686,21 @@ export default function App() {
                   <span className="stat-icon"><Gamepad2 size={18} /></span>
                   <div>
                     <strong>{games.length}</strong>
-                    <span>{games.length === 1 ? "jogo encontrado" : "jogos encontrados"}</span>
+                    <span>{t(games.length === 1 ? "library.stats.games_one" : "library.stats.games_other", { count: games.length })}</span>
                   </div>
                 </div>
                 <div className="stat-card">
                   <span className="stat-icon"><Layers3 size={18} /></span>
                   <div>
                     <strong>{presentLaunchers.length}</strong>
-                    <span>{presentLaunchers.length === 1 ? "launcher detectado" : "launchers detectados"}</span>
+                    <span>{t(presentLaunchers.length === 1 ? "library.stats.launchers_one" : "library.stats.launchers_other", { count: presentLaunchers.length })}</span>
                   </div>
                 </div>
                 <div className="stat-card">
                   <span className="stat-icon"><Folder size={18} /></span>
                   <div>
                     <strong>{manualFolders.length}</strong>
-                    <span>{manualFolders.length === 1 ? "pasta manual" : "pastas manuais"}</span>
+                    <span>{t(manualFolders.length === 1 ? "library.stats.folders_one" : "library.stats.folders_other", { count: manualFolders.length })}</span>
                   </div>
                 </div>
                 <div className="stat-card">
@@ -698,7 +709,7 @@ export default function App() {
                     <strong className="stat-value--text">
                       {report ? formatRelativeDate(report.scannedAt) : "—"}
                     </strong>
-                    <span>última varredura</span>
+                    <span>{t("library.stats.lastScan")}</span>
                   </div>
                 </div>
               </div>
@@ -707,10 +718,10 @@ export default function App() {
                 <button type="button" className="warning-strip" onClick={() => setWarningsOpen(true)}>
                   <span className="warning-strip__icon"><AlertTriangle size={16} /></span>
                   <span>
-                    <strong>{pluralize(warnings.length, "aviso", "avisos")} na varredura</strong>
-                    <small>Alguns jogos podem ter sido ignorados. Nada foi alterado.</small>
+                    <strong>{t(warnings.length === 1 ? "library.warnings_one" : "library.warnings_other", { count: warnings.length })}</strong>
+                    <small>{t("library.warningsHint")}</small>
                   </span>
-                  <span className="warning-strip__action">Ver detalhes <ArrowRight size={14} /></span>
+                  <span className="warning-strip__action">{t("library.warningsAction")} <ArrowRight size={14} /></span>
                 </button>
               )}
 
@@ -718,11 +729,11 @@ export default function App() {
                 <div className="error-banner" role="alert">
                   <AlertTriangle size={17} />
                   <div>
-                    <strong>Não foi possível carregar a biblioteca</strong>
+                    <strong>{t("library.errorTitle")}</strong>
                     <p>{error}</p>
                   </div>
                   <button type="button" className="button button--secondary button--small" onClick={() => void loadLibrary(true)}>
-                    Tentar novamente
+                    {t("common.retry")}
                   </button>
                 </div>
               )}
@@ -736,11 +747,11 @@ export default function App() {
                     type="search"
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
-                    placeholder="Buscar por nome, launcher ou caminho…"
-                    aria-label="Buscar jogos"
+                    placeholder={t("library.search.placeholder")}
+                    aria-label={t("library.search.ariaLabel")}
                   />
                   {search && (
-                    <button type="button" onClick={() => setSearch("")} aria-label="Limpar busca">
+                    <button type="button" onClick={() => setSearch("")} aria-label={t("library.search.clear")}>
                       <X size={15} />
                     </button>
                   )}
@@ -751,11 +762,11 @@ export default function App() {
                   <select
                     value={sort}
                     onChange={(event) => setSort(event.target.value as SortMode)}
-                    aria-label="Ordenar jogos"
+                    aria-label={t("library.sort.ariaLabel")}
                   >
-                    <option value="name">Nome A–Z</option>
-                    <option value="launcher">Launcher</option>
-                    <option value="recent">Nome Z–A</option>
+                    <option value="name">{t("library.sort.nameAsc")}</option>
+                    <option value="launcher">{t("library.sort.launcher")}</option>
+                    <option value="recent">{t("library.sort.nameDesc")}</option>
                   </select>
                 </div>
                 <button
@@ -763,10 +774,10 @@ export default function App() {
                   className="button button--secondary button--small library-bulk"
                   onClick={() => void downloadAllCovers()}
                   disabled={bulkArtworkBusy || loading}
-                  title="Busca capas na SteamGridDB, Steam, GOG e Wikipedia"
+                  title={t("library.artwork.title")}
                 >
                   {bulkArtworkBusy ? <LoaderCircle size={15} className="spin" /> : <Images size={15} />}
-                  {bulkArtworkBusy ? "Baixando capas…" : "Baixar todas as capas"}
+                  {bulkArtworkBusy ? t("library.artwork.downloading") : t("library.artwork.downloadAll")}
                 </button>
                 {bulkArtworkBusy && artworkProgress && (
                   <span className="library-bulk-progress" role="status">
@@ -778,14 +789,14 @@ export default function App() {
               </div>
 
               {presentLaunchers.length > 0 && (
-                <div className="launcher-filters" aria-label="Filtrar por launcher">
+                <div className="launcher-filters" aria-label={t("library.filters.ariaLabel")}>
                   <button
                     type="button"
                     className={`filter-pill ${launcherFilter === "all" ? "is-active" : ""}`}
                     onClick={() => setLauncherFilter("all")}
                   >
                     <span className="filter-pill__dot filter-pill__dot--all" />
-                    Todos
+                    {t("library.filters.all")}
                     <span className="filter-pill__count">{games.length}</span>
                   </button>
                   {presentLaunchers.map((launcher) => (
@@ -809,7 +820,7 @@ export default function App() {
                     aria-pressed={steamOnly}
                   >
                     <span className="filter-pill__dot filter-pill__dot--steam" />
-                    Na Steam
+                    {t("library.filters.onSteam")}
                     <span className="filter-pill__count">{steamOwnedIds.size}</span>
                   </button>
                   <button
@@ -819,7 +830,7 @@ export default function App() {
                     aria-pressed={saveOnly}
                   >
                     <span className="filter-pill__dot filter-pill__dot--save" />
-                    Com saves
+                    {t("library.filters.withSaves")}
                     <span className="filter-pill__count">
                       {overviewLoading ? "…" : saveOverviewIds ? saveOverviewIds.size : "—"}
                     </span>
@@ -833,11 +844,11 @@ export default function App() {
               )}
 
               {selectedIds.size > 0 && (
-                <div className="selection-bar" role="region" aria-label="Seleção em massa">
+                <div className="selection-bar" role="region" aria-label={t("library.selection.regionLabel")}>
                   <div className="selection-bar__count">
                     <span className="selection-bar__icon"><FileArchive size={16} /></span>
                     <div>
-                      <strong>{pluralize(selectedIds.size, "jogo selecionado", "jogos selecionados")}</strong>
+                      <strong>{t(selectedIds.size === 1 ? "library.selection.count_one" : "library.selection.count_other", { count: selectedIds.size })}</strong>
                       <span>Pronto para backup offline</span>
                     </div>
                   </div>
@@ -856,7 +867,7 @@ export default function App() {
                         })
                       }
                     >
-                      {allFilteredSelected ? "Desmarcar visíveis" : "Selecionar visíveis"}
+                      {allFilteredSelected ? t("library.selection.deselectAll") : t("library.selection.selectAll")}
                     </button>
                     <button
                       type="button"
@@ -870,7 +881,7 @@ export default function App() {
                       type="button"
                       className="button button--ghost button--small"
                       onClick={() => setSelectedIds(new Set())}
-                      aria-label="Limpar seleção"
+                      aria-label={t("library.selection.clear")}
                     >
                       <X size={15} />
                     </button>
@@ -881,14 +892,14 @@ export default function App() {
               <div className="results-row">
                 <p>
                   {hasActiveFilters
-                    ? `${pluralize(filteredGames.length, "resultado", "resultados")} de ${games.length}`
-                    : `${pluralize(filteredGames.length, "jogo na estante", "jogos na estante")}`}
+                    ? `${t(filteredGames.length === 1 ? "library.results.filtered_one" : "library.results.filtered_other", { count: filteredGames.length, total: games.length })}`
+                    : `${t(filteredGames.length === 1 ? "library.results.total_one" : "library.results.total_other", { count: filteredGames.length })}`}
                 </p>
                 <span className="results-rule" />
               </div>
 
               {loading ? (
-                <div className="game-grid" aria-label="Carregando biblioteca">
+                <div className="game-grid" aria-label={t("library.loading")}>
                   {Array.from({ length: 12 }).map((_, index) => (
                     <div className="game-skeleton" key={index}>
                       <div className="skeleton-cover" />
@@ -945,7 +956,10 @@ export default function App() {
             onRefresh={() => navigate("steam")}
             onRemoveAll={() => void handleRemoveAllShortcuts()}
             onOpenSettings={openCloudSettings}
-            onRestarted={() => navigate("steam")}
+            onRestarted={() => {
+              setSteamPendingSince(null);
+              navigate("steam");
+            }}
             pushToast={pushToast}
             errorMessage={errorMessage}
           />
@@ -998,7 +1012,7 @@ export default function App() {
           game={artworkGame}
           onClose={() => setArtworkGame(null)}
           onApplied={(message) => {
-            pushToast("success", "Artes aplicadas", message);
+            pushToast("success", t("app.artworkAppliedToast.title"), message);
             void refreshLibrary();
           }}
         />
@@ -1041,8 +1055,25 @@ export default function App() {
         />
       )}
 
+      <SteamRestartBanner
+        status={steamStatus}
+        pendingSince={steamPendingSince}
+        busy={integrationBusy}
+        onRestarted={() => {
+          setSteamPendingSince(null);
+          void loadLibrary(false);
+        }}
+        onDismiss={() => setSteamPendingSince(null)}
+        onNotify={pushToast}
+        errorMessage={errorMessage}
+      />
+
       {toast && (
-        <div className={`toast toast--${toast.kind}`} role="status" key={toast.id}>
+        <div
+          className={`toast toast--${toast.kind}${steamPendingSince && steamStatus?.steamRunning ? " toast--raised" : ""}`}
+          role="status"
+          key={toast.id}
+        >
           <span className="toast-icon">
             {toast.kind === "success" ? <CheckCircle2 size={18} /> : toast.kind === "error" ? <AlertTriangle size={18} /> : <Sparkles size={18} />}
           </span>
@@ -1050,7 +1081,7 @@ export default function App() {
             <strong>{toast.title}</strong>
             {toast.description && <p>{toast.description}</p>}
           </div>
-          <button type="button" onClick={() => setToast(null)} aria-label="Fechar aviso">
+          <button type="button" onClick={() => setToast(null)} aria-label={t("common.closeNotice")}>
             <X size={15} />
           </button>
         </div>

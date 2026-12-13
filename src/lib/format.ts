@@ -1,16 +1,18 @@
+import { getLocale, t } from "./i18n";
+
 export function formatRelativeDate(isoDate: string): string {
   const timestamp = new Date(isoDate).getTime();
   if (Number.isNaN(timestamp)) {
-    return "agora";
+    return t("time.now");
   }
   const difference = Date.now() - timestamp;
   const minutes = Math.max(0, Math.floor(difference / 60_000));
-  if (minutes < 1) return "agora mesmo";
-  if (minutes < 60) return `há ${minutes} min`;
+  if (minutes < 1) return t("time.justNow");
+  if (minutes < 60) return t("time.minutesAgo", { count: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `há ${hours} h`;
+  if (hours < 24) return t("time.hoursAgo", { count: hours });
   const days = Math.floor(hours / 24);
-  return `há ${days} ${days === 1 ? "dia" : "dias"}`;
+  return days === 1 ? t("time.dayAgo", { count: days }) : t("time.daysAgo", { count: days });
 }
 
 export function coverGradient(seed: string): string {
@@ -55,13 +57,16 @@ export function formatBytes(bytes: number): string {
   const exponent = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const value = bytes / 1024 ** exponent;
   const digits = exponent === 0 || value >= 100 ? 0 : 1;
-  return `${value.toFixed(digits).replace(".", ",")} ${units[exponent]}`;
+  // Separador decimal do idioma em uso (1,5 GB em português/espanhol, 1.5 GB em inglês).
+  const texto = value.toFixed(digits);
+  const separador = new Intl.NumberFormat(getLocale()).format(1.5).includes(",") ? "," : ".";
+  return `${texto.replace(".", separador)} ${units[exponent]}`;
 }
 
 export function formatAbsoluteDate(isoDate: string): string {
   const date = new Date(isoDate);
-  if (Number.isNaN(date.getTime())) return "data desconhecida";
-  return new Intl.DateTimeFormat("pt-BR", {
+  if (Number.isNaN(date.getTime())) return t("time.unknownDate");
+  return new Intl.DateTimeFormat(getLocale(), {
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -69,4 +74,3 @@ export function formatAbsoluteDate(isoDate: string): string {
     minute: "2-digit"
   }).format(date);
 }
-

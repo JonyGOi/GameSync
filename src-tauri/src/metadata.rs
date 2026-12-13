@@ -9,8 +9,10 @@ use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 use url::Url;
 
+use crate::args;
 use crate::config::{self, ArtworkFilters, GameArtwork};
 use crate::games::Game;
+use crate::i18n::{self, Msg};
 use crate::security;
 
 const API_BASE: &str = "https://www.steamgriddb.com/api/v2";
@@ -178,43 +180,45 @@ async fn request(key: &str, url: &str) -> Result<Value, String> {
         .timeout(Duration::from_secs(18))
         .user_agent(USER_AGENT)
         .build()
-        .map_err(|error| format!("Não foi possível preparar a conexão: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkConnectionPrepareFailed, &error))?;
     let response = client
         .get(url)
         .bearer_auth(key)
         .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|error| format!("Não foi possível acessar a SteamGridDB: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkSgdbAccessFailed, &error))?;
     let status = response.status();
     let body = response
         .text()
         .await
-        .map_err(|error| format!("Resposta inválida da SteamGridDB: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkSgdbInvalidResponse, &error))?;
     if !status.is_success() {
         return Err(match status.as_u16() {
-            401 => "A chave da SteamGridDB foi recusada. Confira a chave nas configurações."
-                .to_string(),
-            404 => "A SteamGridDB não encontrou esse jogo.".to_string(),
-            429 => "Limite de consultas da SteamGridDB atingido. Aguarde um pouco.".to_string(),
-            _ => format!("SteamGridDB respondiu com HTTP {}.", status.as_u16()),
+            401 => i18n::t(Msg::ArtworkSgdbKeyRejected, &[]),
+            404 => i18n::t(Msg::ArtworkSgdbGameNotFound, &[]),
+            429 => i18n::t(Msg::ArtworkSgdbRateLimited, &[]),
+            _ => i18n::t_with(
+                Msg::ArtworkSgdbHttpError,
+                args!["status" => status.as_u16()],
+            ),
         });
     }
     let document: Value = serde_json::from_str(&body)
-        .map_err(|error| format!("A resposta da SteamGridDB não é um JSON válido: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkSgdbInvalidJson, &error))?;
     if document.get("success").and_then(Value::as_bool) != Some(true) {
         let message = document
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("erro desconhecido");
-        return Err(format!("A SteamGridDB recusou a consulta: {message}"));
+        return Err(i18n::t_with(Msg::ArtworkSgdbKeyRejected, args!["message" => message]));
     }
     Ok(document.get("data").cloned().unwrap_or(Value::Null))
 }
 
 fn cache_path(app: &AppHandle, key: &str) -> Result<PathBuf, String> {
     let dir = crate::paths::cache_dir(app)?.join("steamgriddb");
-    fs::create_dir_all(&dir).map_err(|error| format!("Não foi possível criar o cache: {error}"))?;
+    fs::create_dir_all(&dir).map_err(|error| i18n::t_error(Msg::ArtworkCacheCreateFailed, &error))?;
     let hash = hex::encode(Sha256::digest(key.as_bytes()));
     Ok(dir.join(format!("{}.json", &hash[..32])))
 }
@@ -267,9 +271,7 @@ async fn cached_request(app: &AppHandle, key: &str, url: &str) -> Result<Value, 
 }
 
 fn key_or_error() -> Result<String, String> {
-    security::steamgriddb_key()?.ok_or_else(|| {
-        "Configure sua chave da SteamGridDB nas configurações para buscar capas.".to_string()
-    })
+    security::steamgriddb_key()?.ok_or_else(|| i18n::t(Msg::ArtworkSgdbKeyMissing, &[]))
 }
 
 pub fn status() -> Result<SteamGridDbStatus, String> {
@@ -286,7 +288,7 @@ pub async fn validate_and_store_key(key: &str) -> Result<SteamGridDbStatus, Stri
         || key.len() > 256
         || !key.chars().all(|character| character.is_ascii_graphic())
     {
-        return Err("Essa chave não parece uma chave válida da SteamGridDB.".to_string());
+        return Err(i18n::t(Msg::ArtworkSgdbKeyInvalid, &[]));
     }
     let url = api_url("search/autocomplete/portal", &[]);
     request(key, &url).await?;
@@ -472,7 +474,7 @@ pub async fn gallery_filtered(
         "hero" => "heroes",
         "logo" => "logos",
         "icon" => "icons",
-        _ => return Err("Tipo de arte inválido.".to_string()),
+        _ => return Err(i18n::t(Msg::ArtworkKindInvalid, &[])),
     };
     let defaults = match endpoint {
         "grids" => ArtworkFilters::grid(),
@@ -821,24 +823,24 @@ async fn steam_store_search(term: &str) -> Result<Vec<(u32, String)>, String> {
         .timeout(Duration::from_secs(15))
         .user_agent(USER_AGENT)
         .build()
-        .map_err(|error| format!("Não foi possível preparar a busca na Steam: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkSteamStorePrepareFailed, &error))?;
     let response = client
         .get(url)
         .send()
         .await
-        .map_err(|error| format!("Falha ao buscar na loja da Steam: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkSteamStoreSearchFailed, &error))?;
     if !response.status().is_success() {
-        return Err(format!(
-            "A loja da Steam respondeu com HTTP {}.",
-            response.status().as_u16()
+        return Err(i18n::t_with(
+            Msg::ArtworkSteamStoreHttpError,
+            args!["status" => response.status().as_u16()],
         ));
     }
     let body = response
         .text()
         .await
-        .map_err(|error| format!("Resposta inválida da loja da Steam: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkSteamStoreInvalidResponse, &error))?;
     let document: Value = serde_json::from_str(&body)
-        .map_err(|error| format!("A loja da Steam não retornou JSON válido: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkSteamStoreInvalidJson, &error))?;
     Ok(document
         .get("items")
         .and_then(Value::as_array)
@@ -867,23 +869,32 @@ async fn json_request(url: &str, context: &str) -> Result<Value, String> {
         .timeout(Duration::from_secs(18))
         .user_agent(USER_AGENT)
         .build()
-        .map_err(|error| format!("Não foi possível preparar a conexão com {context}: {error}"))?;
+        .map_err(|error| {
+        i18n::t_with(Msg::ArtworkRemotePrepareFailed, args![
+            "context" => context,
+            "error" => error,
+        ])
+    })?;
     let response = client
         .get(url)
         .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|error| format!("Falha ao consultar {context}: {error}"))?;
+        .map_err(|error| {
+        i18n::t_with(Msg::ArtworkRemoteRequestFailed, args!["context" => context, "error" => error])
+    })?;
     if !response.status().is_success() {
-        return Err(format!(
-            "{context} respondeu com HTTP {}.",
-            response.status().as_u16()
+        return Err(i18n::t_with(
+            Msg::ArtworkRemoteHttpError,
+            args!["context" => context, "status" => response.status().as_u16()],
         ));
     }
     response
         .json::<Value>()
         .await
-        .map_err(|error| format!("Resposta inválida de {context}: {error}"))
+        .map_err(|error| {
+        i18n::t_with(Msg::ArtworkRemoteInvalidResponse, args!["context" => context, "error" => error])
+    })
 }
 
 fn normalized_source_url(value: &str) -> String {
@@ -1025,7 +1036,7 @@ async fn gog_lookup(id: &str, slug: &str) -> Result<GogProduct, String> {
             return Ok(product);
         }
     }
-    Err("O produto não está mais disponível na GOG.".to_string())
+    Err(i18n::t(Msg::ArtworkGogProductUnavailable, &[]))
 }
 
 async fn wikipedia_search(term: &str) -> Result<Vec<WikipediaProduct>, String> {
@@ -1156,7 +1167,7 @@ async fn wikipedia_gallery(page_id: u64) -> Result<ArtworkGallery, String> {
         .and_then(|query| query.get("pages"))
         .and_then(Value::as_object)
         .and_then(|pages| pages.values().next())
-        .ok_or_else(|| "A página da Wikipedia não foi encontrada.".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::ArtworkWikipediaPageNotFound, &[]))?;
     let title = page.get("title").and_then(Value::as_str).unwrap_or("Jogo");
     let original = page.get("original");
     let image_url = original
@@ -1171,7 +1182,7 @@ async fn wikipedia_gallery(page_id: u64) -> Result<ArtworkGallery, String> {
         .and_then(Value::as_u64)
         .unwrap_or(0) as u32;
     let Some(image_url) = image_url else {
-        return Err("A Wikipedia não tem uma capa para este jogo.".to_string());
+        return Err(i18n::t(Msg::ArtworkWikipediaNoCover, &[]));
     };
     let mut gallery = empty_gallery(title, None);
     gallery.grid.push(external_asset(
@@ -1203,7 +1214,7 @@ pub async fn search_sources(
 ) -> Result<Vec<ArtworkSourceMatch>, String> {
     let term = query.trim();
     if term.len() < 2 {
-        return Err("Digite pelo menos dois caracteres para buscar.".to_string());
+        return Err(i18n::t(Msg::ArtworkSearchQueryTooShort, &[]));
     }
     let mut scored: Vec<(i32, ArtworkSourceMatch)> = Vec::new();
     let mut seen = BTreeSet::new();
@@ -1371,22 +1382,22 @@ async fn bing_image_search(term: &str, limit: usize) -> Result<Vec<String>, Stri
         .timeout(Duration::from_secs(18))
         .user_agent(BROWSER_AGENT)
         .build()
-        .map_err(|error| format!("Não foi possível preparar a busca de imagens: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkImagesPrepareFailed, &error))?;
     let response = client
         .get(&url)
         .send()
         .await
-        .map_err(|error| format!("Falha na busca de imagens: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkImagesSearchFailed, &error))?;
     if !response.status().is_success() {
-        return Err(format!(
-            "A busca de imagens respondeu com HTTP {}.",
-            response.status().as_u16()
+        return Err(i18n::t_with(
+            Msg::ArtworkImagesHttpError,
+            args!["status" => response.status().as_u16()],
         ));
     }
     let html = response
         .text()
         .await
-        .map_err(|error| format!("Não foi possível ler a busca de imagens: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkImagesReadFailed, &error))?;
     let mut urls = bing_image_urls(&html);
     urls.truncate(limit);
     Ok(urls)
@@ -1861,7 +1872,7 @@ async fn fill_from_steam(
         }
     }
     if applied.is_empty() {
-        return Err("A Steam não tinha artes públicas para este jogo.".to_string());
+        return Err(i18n::t(Msg::ArtworkSteamNoPublicArt, &[]));
     }
     if artwork.source.is_none() {
         artwork.source = Some("Steam".to_string());
@@ -1902,13 +1913,13 @@ pub async fn source_gallery(
         "SteamGridDB" => {
             let id = external_id
                 .parse::<u64>()
-                .map_err(|_| "Identificador da SteamGridDB inválido.".to_string())?;
+                .map_err(|_| i18n::t(Msg::ArtworkSgdbIdInvalid, &[]))?;
             gallery(app, id).await
         }
         "Steam" => {
             let app_id = external_id
                 .parse::<u32>()
-                .map_err(|_| "App ID da Steam inválido.".to_string())?;
+                .map_err(|_| i18n::t(Msg::ArtworkSteamAppIdInvalid, &[]))?;
             let mut gallery = empty_gallery(&format!("Steam {app_id}"), Some(app_id));
             let base = format!("{STEAM_CDN}/{app_id}");
             for (url, kind, width, height) in [
@@ -1928,26 +1939,26 @@ pub async fn source_gallery(
                 }
             }
             if gallery.grid.is_empty() && gallery.hero.is_empty() && gallery.logo.is_empty() {
-                return Err("A Steam não tem artes públicas para este app.".to_string());
+                return Err(i18n::t(Msg::ArtworkSteamNoPublicArtApp, &[]));
             }
             Ok(gallery)
         }
         "GOG" => {
             let (id, slug) = external_id
                 .split_once('|')
-                .ok_or_else(|| "Identificador da GOG inválido.".to_string())?;
+                .ok_or_else(|| i18n::t(Msg::ArtworkGogIdInvalid, &[]))?;
             let product = gog_lookup(id, slug).await?;
             Ok(gog_gallery(&product))
         }
         "Wikipedia" => {
             let page_id = external_id
                 .parse::<u64>()
-                .map_err(|_| "Página da Wikipedia inválida.".to_string())?;
+                .map_err(|_| i18n::t(Msg::ArtworkWikipediaPageInvalid, &[]))?;
             wikipedia_gallery(page_id).await
         }
         "YouTube" => {
             if external_id.is_empty() {
-                return Err("Vídeo do YouTube inválido.".to_string());
+                return Err(i18n::t(Msg::ArtworkYoutubeVideoInvalid, &[]));
             }
             Ok(youtube_gallery(external_id))
         }
@@ -1956,7 +1967,7 @@ pub async fn source_gallery(
             localize_web_assets(app, &mut gallery).await?;
             Ok(gallery)
         }
-        _ => Err(format!("Fonte de artes desconhecida: {source}")),
+        _ => Err(i18n::t_with(Msg::ArtworkSourceInvalid, args!["source" => source])),
     }
 }
 
@@ -1980,7 +1991,7 @@ async fn localize_web_assets(app: &AppHandle, gallery: &mut ArtworkGallery) -> R
         }
     }
     let dir = crate::paths::cache_dir(app)
-        .map_err(|error| format!("Não foi possível abrir o cache: {error}"))?
+        .map_err(|error| i18n::t_error(Msg::ArtworkCacheOpenFailed, &error))?
         .join("web");
     if std::fs::create_dir_all(&dir).is_err() {
         return Ok(());
@@ -2053,7 +2064,7 @@ async fn web_gallery(term: &str) -> Result<ArtworkGallery, String> {
     let images = web_image_candidates(term).await;
     remember_web_images(images.iter().map(|image| image.url.clone()));
     if images.is_empty() {
-        return Err("Nenhuma imagem adequada foi encontrada.".to_string());
+        return Err(i18n::t(Msg::ArtworkImagesNoSuitable, &[]));
     }
     let clean_name = term
         .trim_end_matches(" cover art")
@@ -2092,7 +2103,7 @@ async fn web_gallery(term: &str) -> Result<ArtworkGallery, String> {
         }
     }
     if gallery.grid.is_empty() && gallery.hero.is_empty() && gallery.logo.is_empty() {
-        return Err("As imagens encontradas não têm o tamanho adequado.".to_string());
+        return Err(i18n::t(Msg::ArtworkImagesWrongSize, &[]));
     }
     Ok(gallery)
 }
@@ -2156,7 +2167,7 @@ async fn fill_from_web(
         }
     }
     if selections.is_empty() {
-        return Err("Nenhuma imagem adequada foi encontrada.".to_string());
+        return Err(i18n::t(Msg::ArtworkImagesNoSuitable, &[]));
     }
     apply_external_source(app, &game.id, "Imagens", selections).await?;
     Ok(kinds)
@@ -2189,7 +2200,7 @@ async fn fill_from_youtube(
         }
     }
     if selections.is_empty() {
-        return Err("O vídeo não tem artes para os tipos que faltam.".to_string());
+        return Err(i18n::t(Msg::ArtworkYoutubeMissingKinds, &[]));
     }
     apply_external_source(app, &game.id, "YouTube", selections).await?;
     Ok(kinds)
@@ -2223,7 +2234,7 @@ async fn fill_from_source(
         }
     }
     if selections.is_empty() {
-        return Err(format!("{source} não tinha artes para este jogo."));
+        return Err(i18n::t_with(Msg::ArtworkSourceNoArt, args!["source" => source]));
     }
     apply_external_source(app, &game.id, source, selections).await?;
     Ok(kinds)
@@ -2254,7 +2265,7 @@ async fn fill_from_steamgriddb(
         }
     }
     if selections.is_empty() {
-        return Err("A SteamGridDB não tinha artes para este jogo.".to_string());
+        return Err(i18n::t(Msg::ArtworkSgdbNoArt, &[]));
     }
     apply_selected(app, &game.id, sgdb_id, selections).await?;
     Ok(missing.to_vec())
@@ -2353,7 +2364,10 @@ pub async fn auto_apply(
                     }
                 }
                 if applied.is_empty() {
-                    errors.push(format!("{}: nenhuma arte disponível", candidate.name));
+                    errors.push(i18n::t_with(
+                        Msg::ArtworkAutoNoArtFor,
+                        args!["game" => candidate.name],
+                    ));
                     continue;
                 }
                 let artwork = config::load(app)?
@@ -2407,7 +2421,10 @@ pub async fn auto_apply(
                 }
             }
             Ok(_) => {}
-            Err(error) => errors.push(format!("Imagens: {error}")),
+            Err(error) => errors.push(i18n::t_with(
+                Msg::ArtworkRemoteRequestFailed,
+                args!["context" => "Imagens", "error" => error],
+            )),
         }
     }
 
@@ -2439,7 +2456,10 @@ pub async fn auto_apply(
                 }
             }
             Ok(_) => {}
-            Err(error) => errors.push(format!("YouTube: {error}")),
+            Err(error) => errors.push(i18n::t_with(
+                Msg::ArtworkRemoteRequestFailed,
+                args!["context" => "YouTube", "error" => error],
+            )),
         }
     }
 
@@ -2468,9 +2488,9 @@ pub async fn auto_apply(
         .into_iter()
         .next()
         .unwrap_or_else(|| "nenhum jogo correspondente foi encontrado".to_string());
-    Err(format!(
-        "Não encontrei artes automáticas para “{}”. {detail} Tente ajustar o nome ou usar a galeria manual.",
-        game.name
+    Err(i18n::t_with(
+        Msg::ArtworkAutoNotFound,
+        args!["game" => game.name, "detail" => detail],
     ))
 }
 
@@ -2484,11 +2504,11 @@ fn sanitize_component(value: &str) -> String {
 fn artwork_dir(app: &AppHandle, game_id: &str) -> Result<PathBuf, String> {
     let component = sanitize_component(game_id);
     if component.is_empty() {
-        return Err("Identificador de jogo inválido.".to_string());
+        return Err(i18n::t(Msg::ArtworkGameIdInvalid, &[]));
     }
     let dir = crate::paths::data_dir(app)?.join("artwork").join(component);
     fs::create_dir_all(&dir)
-        .map_err(|error| format!("Não foi possível criar a pasta de artes: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkDirCreateFailed, &error))?;
     Ok(dir)
 }
 
@@ -2508,7 +2528,7 @@ fn image_extension(mime: &str, url: &str) -> Result<&'static str, String> {
             } else if path.ends_with(".webp") {
                 Ok("webp")
             } else {
-                Err("Formato de imagem não suportado.".to_string())
+                Err(i18n::t(Msg::ArtworkImageFormatUnsupported, &[]))
             }
         }
     }
@@ -2571,7 +2591,7 @@ fn is_trusted_image_url(url: &str) -> bool {
 
 async fn download_image(url: &str) -> Result<(Vec<u8>, &'static str), String> {
     if Url::parse(url).is_err() {
-        return Err("URL de imagem inválida.".to_string());
+        return Err(i18n::t(Msg::ArtworkUrlInvalid, &[]));
     }
     if !is_trusted_image_url(url) {
         // Imagens da web chegam aqui como caminho local depois do cache; o
@@ -2583,9 +2603,9 @@ async fn download_image(url: &str) -> Result<(Vec<u8>, &'static str), String> {
                 .is_some_and(|name| name.eq_ignore_ascii_case("web"))
         });
         if !cached || !std::path::Path::new(url).is_file() {
-            return Err("A fonte retornou uma URL de imagem não confiável.".to_string());
+            return Err(i18n::t(Msg::ArtworkUrlUntrusted, &[]));
         }
-        let bytes = fs::read(url).map_err(|error| format!("Não foi possível ler a imagem: {error}"))?;
+        let bytes = fs::read(url).map_err(|error| i18n::t_error(Msg::ArtworkImageReadFailed, &error))?;
         let extension = if url.to_lowercase().ends_with(".png") {
             "png"
         } else if url.to_lowercase().ends_with(".webp") {
@@ -2599,20 +2619,20 @@ async fn download_image(url: &str) -> Result<(Vec<u8>, &'static str), String> {
         .timeout(Duration::from_secs(30))
         .user_agent(USER_AGENT)
         .build()
-        .map_err(|error| format!("Não foi possível preparar o download: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkDownloadPrepareFailed, &error))?;
     let response = client
         .get(url)
         .send()
         .await
-        .map_err(|error| format!("Falha ao baixar a imagem: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkDownloadFailed, &error))?;
     if !response.status().is_success() {
-        return Err(format!(
-            "A imagem respondeu com HTTP {}.",
-            response.status().as_u16()
+        return Err(i18n::t_with(
+            Msg::ArtworkImageHttpError,
+            args!["status" => response.status().as_u16()],
         ));
     }
     if response.content_length().unwrap_or(0) > MAX_IMAGE_BYTES {
-        return Err("A imagem é maior que o limite de 25 MB.".to_string());
+        return Err(i18n::t(Msg::ArtworkImageTooLarge, &[]));
     }
     let mime = response
         .headers()
@@ -2630,10 +2650,10 @@ async fn download_image(url: &str) -> Result<(Vec<u8>, &'static str), String> {
         .await
         .map_err(|error| format!("Não foi possível ler a imagem: {error}"))?;
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
-        return Err("A imagem é maior que o limite de 25 MB.".to_string());
+        return Err(i18n::t(Msg::ArtworkImageTooLarge, &[]));
     }
     if !valid_image_magic(&bytes, extension) {
-        return Err("O arquivo baixado não é uma imagem PNG, JPEG ou WebP válida.".to_string());
+        return Err(i18n::t(Msg::ArtworkImageInvalidDownload, &[]));
     }
     Ok((bytes.to_vec(), extension))
 }
@@ -2650,16 +2670,16 @@ async fn store_asset(
         "hero" => "hero",
         "logo" => "logo",
         "icon" => "icon",
-        _ => return Err("Tipo de arte inválido.".to_string()),
+        _ => return Err(i18n::t(Msg::ArtworkKindInvalid, &[])),
     };
     let (bytes, extension) = download_image(url).await?;
     let dir = artwork_dir(app, game_id)?;
     let path = dir.join(format!("{kind}-{image_id}.{extension}"));
     let temporary = path.with_extension(format!("{extension}.tmp"));
     fs::write(&temporary, &bytes)
-        .map_err(|error| format!("Não foi possível guardar a imagem: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkImageSaveFailed, &error))?;
     fs::rename(&temporary, &path)
-        .map_err(|error| format!("Não foi possível concluir a gravação da imagem: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArtworkImageFinishFailed, &error))?;
     Ok(path.display().to_string())
 }
 
@@ -2670,13 +2690,13 @@ pub async fn apply_external_source(
     selections: Vec<SelectedArtwork>,
 ) -> Result<AppliedArtwork, String> {
     if game_id.trim().is_empty() || selections.is_empty() {
-        return Err("Escolha pelo menos uma arte para aplicar.".to_string());
+        return Err(i18n::t(Msg::ArtworkSelectNone, &[]));
     }
     if !matches!(
         source,
         "Steam" | "GOG" | "Wikipedia" | "YouTube" | "Imagens"
     ) {
-        return Err("Fonte de artes inválida.".to_string());
+        return Err(i18n::t(Msg::ArtworkSourceInvalid, &[]));
     }
     let mut config = config::load(app)?;
     let mut artwork = config
@@ -2728,7 +2748,7 @@ pub async fn apply_selected(
     selections: Vec<SelectedArtwork>,
 ) -> Result<AppliedArtwork, String> {
     if game_id.trim().is_empty() || selections.is_empty() {
-        return Err("Escolha pelo menos uma arte para aplicar.".to_string());
+        return Err(i18n::t(Msg::ArtworkSelectNone, &[]));
     }
     let mut config = config::load(app)?;
     let mut artwork = config
@@ -2795,7 +2815,7 @@ pub async fn apply_best(
         }
     }
     if selections.is_empty() {
-        return Err("A SteamGridDB não tem artes para este jogo.".to_string());
+        return Err(i18n::t(Msg::ArtworkSgdbNoArtApply, &[]));
     }
     apply_selected(app, game_id, sgdb_game_id, selections).await
 }
@@ -2846,7 +2866,7 @@ pub fn clear_cache(app: &AppHandle) -> Result<(), String> {
         let path = dir.join("steamgriddb");
         if path.exists() {
             fs::remove_dir_all(&path)
-                .map_err(|error| format!("Não foi possível limpar o cache: {error}"))?;
+                .map_err(|error| i18n::t_error(Msg::ArtworkCacheClearFailed, &error))?;
         }
     }
     Ok(())

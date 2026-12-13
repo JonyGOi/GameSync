@@ -1,4 +1,5 @@
 import { Folder, FolderPlus, Gamepad2, RefreshCw, SearchX } from "lucide-react";
+import { useI18n } from "../lib/i18n";
 
 interface EmptyStateProps {
   filtered: boolean;
@@ -17,14 +18,16 @@ export function EmptyState({
   onScanFolder,
   onClearFilters
 }: EmptyStateProps) {
+  const { t } = useI18n();
+
   if (filtered) {
     return (
       <div className="empty-state empty-state--compact">
         <span className="empty-icon"><SearchX size={28} /></span>
-        <h2>Nenhum jogo com esses filtros</h2>
-        <p>Tente buscar outro nome ou volte a ver todos os launchers.</p>
+        <h2>{t("emptyState.filtered.title")}</h2>
+        <p>{t("emptyState.filtered.description")}</p>
         <button type="button" className="button button--secondary" onClick={onClearFilters}>
-          Limpar filtros
+          {t("emptyState.filtered.action")}
         </button>
       </div>
     );
@@ -37,24 +40,21 @@ export function EmptyState({
         <span className="empty-orbit__ring empty-orbit__ring--two" />
         <span className="empty-icon empty-icon--large"><Gamepad2 size={38} /></span>
       </div>
-      <div className="eyebrow">Sua estante está vazia</div>
-      <h2>Vamos encontrar seus jogos</h2>
-      <p>
-        O GameSync procura automaticamente por instalações de Steam, Epic,
-        GOG, Xbox, Battle.net, itch.io e outros launchers.
-      </p>
+      <div className="eyebrow">{t("emptyState.empty.eyebrow")}</div>
+      <h2>{t("emptyState.empty.title")}</h2>
+      <p>{t("emptyState.empty.description")}</p>
       <div className="empty-actions">
         <button type="button" className="button button--primary" onClick={onScan} disabled={busy}>
           <RefreshCw size={16} className={busy ? "spin" : ""} />
-          Escanear agora
+          {t("emptyState.empty.scan")}
         </button>
         <button type="button" className="button button--secondary" onClick={onScanFolder}>
           <Folder size={16} />
-          Varrer pasta
+          {t("emptyState.empty.scanFolder")}
         </button>
         <button type="button" className="button button--ghost" onClick={onAddFolder}>
           <FolderPlus size={16} />
-          Adicionar pasta
+          {t("emptyState.empty.addFolder")}
         </button>
       </div>
     </div>

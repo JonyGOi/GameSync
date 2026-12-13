@@ -13,6 +13,7 @@ import {
   HardDrive,
   Image,
   KeyRound,
+  Languages,
   LogIn,
   LogOut,
   LoaderCircle,
@@ -57,13 +58,14 @@ import {
   setCloudCredentials,
   setSteamGridDbKey
 } from "../lib/api";
-import { formatAbsoluteDate, formatBytes, pluralize } from "../lib/format";
+import { formatAbsoluteDate, formatBytes } from "../lib/format";
+import { LOCALES, LOCALE_LABELS, useI18n, type Locale } from "../lib/i18n";
 
-const CLOUD_PROVIDERS = [
+const CLOUD_PROVIDERS: { id: string; label?: string; labelKey?: string }[] = [
   { id: "google-drive", label: "Google Drive" },
   { id: "dropbox", label: "Dropbox" },
   { id: "onedrive", label: "OneDrive" },
-  { id: "s3", label: "Amazon S3 / compatível" },
+  { id: "s3", labelKey: "settings.cloud.providers.amazonS3" },
   { id: "webdav", label: "WebDAV / Nextcloud" }
 ];
 
@@ -104,6 +106,7 @@ export function SettingsPage({
   focusCloud = 0,
   onNotify
 }: SettingsPageProps) {
+  const { t, locale, setLocale } = useI18n();
   const [key, setKey] = useState("");
   const [savingKey, setSavingKey] = useState(false);
   const [steamForm, setSteamForm] = useState<SteamConfig | null>(config?.steam ?? null);
@@ -165,9 +168,9 @@ export function SettingsPage({
       onConfig(updated);
       setCloudForm(updated.cloud);
       setCloudReport(await cloudStatus().catch(() => null));
-      onNotify("success", "Nuvem configurada", "As próximas sincronizações usam estes ajustes.");
+      onNotify("success", t("settings.cloud.savedTitle"), t("settings.cloud.savedBody"));
     } catch (reason) {
-      onNotify("error", "Não foi possível salvar a nuvem", typeof reason === "string" ? reason : undefined);
+      onNotify("error", t("settings.cloud.saveErrorTitle"), typeof reason === "string" ? reason : undefined);
     } finally {
       setSavingCloud(false);
     }
@@ -177,9 +180,9 @@ export function SettingsPage({
     setConfigBusy("push");
     try {
       const report = await cloudConfigPush();
-      onNotify("success", "Configuração no Drive", report.message);
+      onNotify("success", t("settings.cloud.pushDoneTitle"), report.message);
     } catch (reason) {
-      onNotify("error", "Não foi possível enviar a configuração", messageOf(reason));
+      onNotify("error", t("settings.cloud.pushErrorTitle"), messageOf(reason));
     } finally {
       setConfigBusy(null);
     }
@@ -193,12 +196,12 @@ export function SettingsPage({
       setCloudForm(result.config.cloud);
       if (result.applied) {
         await onLibraryRefresh();
-        onNotify("success", "Configuração atualizada", result.message);
+        onNotify("success", t("settings.cloud.pullDoneTitle"), result.message);
       } else {
-        onNotify("info", "Nada para buscar", result.message);
+        onNotify("info", t("settings.cloud.pullEmptyTitle"), result.message);
       }
     } catch (reason) {
-      onNotify("error", "Não foi possível buscar a configuração", messageOf(reason));
+      onNotify("error", t("settings.cloud.pullErrorTitle"), messageOf(reason));
     } finally {
       setConfigBusy(null);
     }
@@ -210,22 +213,27 @@ export function SettingsPage({
     try {
       const report = await cloudBackupAll();
       const parts = [
-        `${report.snapshots} snapshot(s) de ${report.games} jogo(s)`,
-        `${report.files} arquivo(s), ${formatBytes(report.bytes)}`
+        t(report.snapshots === 1 ? "settings.cloud.backupSummaryOne" : "settings.cloud.backupSummaryMany", {
+          count: report.snapshots,
+          games: report.games
+        }),
+        t("settings.cloud.backupFiles", { files: report.files, size: formatBytes(report.bytes) })
       ];
-      if (report.cloudReady) parts.push(`${report.uploaded} enviado(s) ao Drive`);
+      if (report.cloudReady) parts.push(t("settings.cloud.backupUploaded", { count: report.uploaded }));
       const summary = parts.join(" · ");
       setBackupSummary(
-        report.failures.length ? `${summary} — falhas: ${report.failures.join(" | ")}` : summary
+        report.failures.length
+          ? t("settings.cloud.backupFailures", { summary, names: report.failures.join(" | ") })
+          : summary
       );
       await onLibraryRefresh();
       onNotify(
         report.failures.length ? "error" : "success",
-        "Backup dos saves",
+        t("settings.cloud.backupDoneTitle"),
         report.failures.length ? report.failures[0] : summary
       );
     } catch (reason) {
-      onNotify("error", "O backup falhou", messageOf(reason));
+      onNotify("error", t("settings.cloud.backupErrorTitle"), messageOf(reason));
     } finally {
       setBackupBusy(false);
     }
@@ -240,11 +248,11 @@ export function SettingsPage({
       setCloudForm(updated.cloud);
       setCredentials(await cloudCredentialsStatus().catch(() => null));
       setCloudReport(await cloudStatus().catch(() => null));
-      onNotify("success", "Google Drive conectado", "O remote gamesync-drive está pronto para enviar e baixar saves.");
+      onNotify("success", t("settings.cloud.driveConnectedTitle"), t("settings.cloud.driveConnectedToast"));
     } catch (reason) {
-      const message = messageOf(reason) ?? "Não foi possível abrir a autorização do Google.";
+      const message = messageOf(reason) ?? t("settings.cloud.driveAuthError");
       setDriveError(message);
-      onNotify("error", "Não foi possível conectar o Google Drive", message);
+      onNotify("error", t("settings.cloud.driveConnectErrorTitle"), message);
     } finally {
       setConnectingDrive(false);
     }
@@ -259,11 +267,11 @@ export function SettingsPage({
       setCloudForm(updated.cloud);
       setCredentials(await cloudCredentialsStatus().catch(() => null));
       setCloudReport(await cloudStatus().catch(() => null));
-      onNotify("success", "Google Drive desconectado", "O token do Google foi removido deste computador.");
+      onNotify("success", t("settings.cloud.driveDisconnectedTitle"), t("settings.cloud.driveDisconnectedBody"));
     } catch (reason) {
-      const message = messageOf(reason) ?? "Não foi possível sair da conta do Google Drive.";
+      const message = messageOf(reason) ?? t("settings.cloud.driveSignOutError");
       setDriveError(message);
-      onNotify("error", "Não foi possível desconectar o Google Drive", message);
+      onNotify("error", t("settings.cloud.driveDisconnectErrorTitle"), message);
     } finally {
       setDisconnectingDrive(false);
     }
@@ -285,11 +293,11 @@ export function SettingsPage({
       setManifest(status);
       onNotify(
         "success",
-        "Manifesto Ludusavi atualizado",
-        `${pluralize(status.gameCount, "jogo mapeado", "jogos mapeados")} · ${formatBytes(status.size)}`
+        t("settings.manifest.downloadedTitle"),
+        `${t(status.gameCount === 1 ? "settings.manifest.gamesMapped_one" : "settings.manifest.gamesMapped_other", { count: status.gameCount })} · ${formatBytes(status.size)}`
       );
     } catch (reason) {
-      onNotify("error", "Não foi possível baixar o manifesto", typeof reason === "string" ? reason : undefined);
+      onNotify("error", t("settings.manifest.downloadErrorTitle"), typeof reason === "string" ? reason : undefined);
     } finally {
       setManifestBusy(false);
     }
@@ -297,7 +305,7 @@ export function SettingsPage({
 
   async function storeCredentials() {
     if (credentialsDraft.trim().length < 10) {
-      onNotify("error", "Configuração vazia", "Cole o conteúdo do rclone.conf com pelo menos um remote.");
+      onNotify("error", t("settings.cloud.credentialsEmptyTitle"), t("settings.cloud.credentialsEmptyBody"));
       return;
     }
     setSavingCredentials(true);
@@ -305,22 +313,22 @@ export function SettingsPage({
       setCredentials(await setCloudCredentials(credentialsDraft.trim()));
       setCredentialsDraft("");
       setCloudReport(await cloudStatus().catch(() => null));
-      onNotify("success", "Credenciais guardadas", "O rclone.conf foi salvo no cofre do sistema.");
+      onNotify("success", t("settings.cloud.credentialsSavedTitle"), t("settings.cloud.credentialsSavedBody"));
     } catch (reason) {
-      onNotify("error", "Não foi possível guardar", typeof reason === "string" ? reason : undefined);
+      onNotify("error", t("settings.cloud.credentialsSaveErrorTitle"), typeof reason === "string" ? reason : undefined);
     } finally {
       setSavingCredentials(false);
     }
   }
 
   async function clearCredentials() {
-    if (!window.confirm("Remover as credenciais do rclone do cofre do sistema?")) return;
+    if (!window.confirm(t("settings.cloud.credentialsRemoveConfirm"))) return;
     setSavingCredentials(true);
     try {
       setCredentials(await removeCloudCredentials());
-      onNotify("success", "Credenciais removidas");
+      onNotify("success", t("settings.cloud.credentialsRemovedTitle"));
     } catch (reason) {
-      onNotify("error", "Não foi possível remover", typeof reason === "string" ? reason : undefined);
+      onNotify("error", t("settings.cloud.credentialsRemoveErrorTitle"), typeof reason === "string" ? reason : undefined);
     } finally {
       setSavingCredentials(false);
     }
@@ -328,7 +336,7 @@ export function SettingsPage({
 
   async function storeKey() {
     if (key.trim().length < 16) {
-      onNotify("error", "Chave muito curta", "Cole a chave completa gerada em steamgriddb.com/api/v2.");
+      onNotify("error", t("settings.grid.tooShortTitle"), t("settings.grid.tooShortBody"));
       return;
     }
     setSavingKey(true);
@@ -336,23 +344,23 @@ export function SettingsPage({
       const status = await setSteamGridDbKey(key.trim());
       onGridStatus(status);
       setKey("");
-      onNotify("success", "SteamGridDB conectada", "A chave foi validada e guardada no cofre do sistema.");
+      onNotify("success", t("settings.grid.savedTitle"), t("settings.grid.savedBody"));
       await onLibraryRefresh();
     } catch (reason) {
-      onNotify("error", "Não foi possível validar a chave", typeof reason === "string" ? reason : "Confira a chave e a conexão.");
+      onNotify("error", t("settings.grid.saveErrorTitle"), typeof reason === "string" ? reason : t("settings.grid.saveKeyErrorHint"));
     } finally {
       setSavingKey(false);
     }
   }
 
   async function clearKey() {
-    if (!window.confirm("Remover a chave da SteamGridDB do cofre do sistema?")) return;
+    if (!window.confirm(t("settings.grid.removeConfirm"))) return;
     setSavingKey(true);
     try {
       onGridStatus(await removeSteamGridDbKey());
-      onNotify("success", "Chave removida", "A SteamGridDB foi desconectada.");
+      onNotify("success", t("settings.grid.removedTitle"), t("settings.grid.removedBody"));
     } catch (reason) {
-      onNotify("error", "Não foi possível remover a chave", typeof reason === "string" ? reason : undefined);
+      onNotify("error", t("settings.grid.removeErrorTitle"), typeof reason === "string" ? reason : undefined);
     } finally {
       setSavingKey(false);
     }
@@ -364,9 +372,9 @@ export function SettingsPage({
     try {
       const updated = await saveSteamSettings(steamForm);
       onConfig(updated);
-      onNotify("success", "Preferências da Steam guardadas", "As próximas escritas usam estas opções.");
+      onNotify("success", t("settings.steam.savedTitle"), t("settings.steam.savedBody"));
     } catch (reason) {
-      onNotify("error", "Não foi possível salvar", typeof reason === "string" ? reason : undefined);
+      onNotify("error", t("settings.steam.saveErrorTitle"), typeof reason === "string" ? reason : undefined);
     } finally {
       setSavingSteam(false);
     }
@@ -377,10 +385,10 @@ export function SettingsPage({
     setSavingMetadata(true);
     try {
       await saveMetadataSettings(metadataForm);
-      onNotify("success", "Filtros de arte guardados", "As galerias passam a usar estes filtros.");
+      onNotify("success", t("settings.artFilters.savedTitle"), t("settings.artFilters.savedBody"));
       await onLibraryRefresh();
     } catch (reason) {
-      onNotify("error", "Não foi possível salvar os filtros", typeof reason === "string" ? reason : undefined);
+      onNotify("error", t("settings.artFilters.saveErrorTitle"), typeof reason === "string" ? reason : undefined);
     } finally {
       setSavingMetadata(false);
     }
@@ -399,25 +407,51 @@ export function SettingsPage({
     <div className="settings-page">
       <header className="page-header page-header--settings">
         <div>
-          <div className="eyebrow">Preferências</div>
-          <h1>Configurações</h1>
+          <div className="eyebrow">{t("settings.page.eyebrow")}</div>
+          <h1>{t("settings.page.title")}</h1>
           <p className="page-subtitle">
-            Chaves ficam no cofre do sistema. Nada de senha ou token em texto puro.
+            {t("settings.page.subtitle")}
           </p>
         </div>
       </header>
 
       <div className="settings-grid">
+        <section className="settings-card">
+          <div className="settings-card__heading">
+            <span className="settings-icon"><Languages size={19} /></span>
+            <div>
+              <h2>{t("settings.language.title")}</h2>
+              <p>{t("settings.language.description")}</p>
+            </div>
+          </div>
+          <div className="settings-form settings-form--compact">
+            <label>
+              <span>{t("settings.language.label")}</span>
+              <select
+                value={locale}
+                onChange={(event) => void setLocale(event.target.value as Locale)}
+              >
+                {LOCALES.map((option) => (
+                  <option key={option} value={option}>
+                    {LOCALE_LABELS[option]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <p className="settings-hint">{t("settings.language.hint")}</p>
+        </section>
+
         <section className="settings-card settings-card--wide">
           <div className="settings-card__heading">
             <span className="settings-icon"><FolderPlus size={19} /></span>
             <div>
-              <h2>Pastas manuais</h2>
-              <p>Adicione jogos que não foram instalados por um launcher conhecido.</p>
+              <h2>{t("settings.folders.title")}</h2>
+              <p>{t("settings.folders.description")}</p>
             </div>
             <button type="button" className="button button--primary button--small" onClick={onAddFolder} disabled={busy}>
               <FolderPlus size={15} />
-              Adicionar
+              {t("settings.folders.add")}
             </button>
           </div>
 
@@ -434,8 +468,8 @@ export function SettingsPage({
                     type="button"
                     className="icon-button icon-button--danger"
                     onClick={() => onRemoveFolder(folder)}
-                    aria-label={`Remover ${folderName(folder)}`}
-                    title="Remover pasta"
+                    aria-label={t("settings.folders.removeAriaLabel", { name: folderName(folder) })}
+                    title={t("settings.folders.removeTitle")}
                   >
                     <Trash2 size={16} />
                   </button>
@@ -445,7 +479,7 @@ export function SettingsPage({
           ) : (
             <div className="folder-empty">
               <FolderX size={22} />
-              <p>Nenhuma pasta manual adicionada.</p>
+              <p>{t("settings.folders.empty")}</p>
             </div>
           )}
         </section>
@@ -454,47 +488,47 @@ export function SettingsPage({
           <div className="settings-card__heading">
             <span className="settings-icon"><Image size={19} /></span>
             <div>
-              <h2>SteamGridDB</h2>
-              <p>Capas, heroes, logos e ícones.</p>
+              <h2>{t("settings.grid.title")}</h2>
+              <p>{t("settings.grid.description")}</p>
             </div>
             <span className={`stage-tag ${gridStatus?.configured ? "stage-tag--ok" : ""}`}>
-              {gridStatus?.configured ? <><CheckCircle2 size={12} /> Conectada</> : "Não conectada"}
+              {gridStatus?.configured ? <><CheckCircle2 size={12} /> {t("settings.grid.connected")}</> : t("settings.grid.disconnected")}
             </span>
           </div>
           {gridStatus?.configured ? (
             <div className="key-status">
               <span className="key-status__icon"><KeyRound size={17} /></span>
               <div>
-                <strong>Chave guardada no cofre</strong>
-                <small>Windows Credential Manager · Secret Service no Linux</small>
+                <strong>{t("settings.grid.keyStored")}</strong>
+                <small>{t("settings.grid.keyStoredHint")}</small>
               </div>
-              <button type="button" className="icon-button icon-button--danger" onClick={() => void clearKey()} disabled={savingKey} aria-label="Remover chave">
+              <button type="button" className="icon-button icon-button--danger" onClick={() => void clearKey()} disabled={savingKey} aria-label={t("settings.grid.keyRemoveAriaLabel")}>
                 {savingKey ? <LoaderCircle size={15} className="spin" /> : <Trash2 size={15} />}
               </button>
             </div>
           ) : (
             <div className="settings-form">
               <label>
-                <span>Chave da API v2</span>
+                <span>{t("settings.grid.keyLabel")}</span>
                 <div className="input-with-icon">
                   <KeyRound size={15} />
                   <input
                     type="password"
                     value={key}
                     onChange={(event) => setKey(event.target.value)}
-                    placeholder="Cole sua chave da SteamGridDB"
+                    placeholder={t("settings.grid.keyPlaceholder")}
                     autoComplete="off"
                   />
                 </div>
               </label>
               <button type="button" className="button button--primary button--small" onClick={() => void storeKey()} disabled={savingKey || !key.trim()}>
                 {savingKey ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}
-                Validar e guardar
+                {t("settings.grid.validate")}
               </button>
             </div>
           )}
           <p className="settings-hint">
-            Obtenha uma chave gratuita em <strong>steamgriddb.com/api/v2</strong>. Ela nunca é gravada no config.json.
+            {t("settings.grid.hintBefore")} <strong>steamgriddb.com/api/v2</strong>{t("settings.grid.hintAfter")}
           </p>
         </section>
 
@@ -502,43 +536,43 @@ export function SettingsPage({
           <div className="settings-card__heading">
             <span className="settings-icon"><MonitorUp size={19} /></span>
             <div>
-              <h2>Steam</h2>
-              <p>Atalhos, capas e Proton.</p>
+              <h2>{t("settings.steam.title")}</h2>
+              <p>{t("settings.steam.description")}</p>
             </div>
-            <span className="stage-tag">{steamStatus?.steamFound ? "Detectada" : "Manual"}</span>
+            <span className="stage-tag">{steamStatus?.steamFound ? t("settings.steam.tagDetected") : t("settings.steam.tagManual")}</span>
           </div>
           {steamForm && (
             <div className="settings-form settings-form--compact">
               <label>
-                <span>Caminho da Steam</span>
+                <span>{t("settings.steam.pathLabel")}</span>
                 <input
                   value={steamForm.steamPath ?? ""}
                   onChange={(event) => setSteamForm({ ...steamForm, steamPath: event.target.value || null })}
-                  placeholder="Detectar automaticamente"
+                  placeholder={t("settings.steam.pathPlaceholder")}
                 />
               </label>
               <label>
-                <span>Steam ID (opcional)</span>
+                <span>{t("settings.steam.idLabel")}</span>
                 <input
                   value={steamForm.userId ?? ""}
                   onChange={(event) => setSteamForm({ ...steamForm, userId: event.target.value || null })}
-                  placeholder="Perfil mais recente"
+                  placeholder={t("settings.steam.idPlaceholder")}
                 />
               </label>
               <label className="check-row">
                 <input type="checkbox" checked={steamForm.copyArtwork} onChange={(event) => setSteamForm({ ...steamForm, copyArtwork: event.target.checked })} />
-                <span>Copiar artes do GameSync para a grade da Steam</span>
+                <span>{t("settings.steam.copyArtwork")}</span>
               </label>
               <label className="check-row">
                 <input type="checkbox" checked={steamForm.backupBeforeWrite} onChange={(event) => setSteamForm({ ...steamForm, backupBeforeWrite: event.target.checked })} />
-                <span>Criar backup antes de alterar arquivos da Steam</span>
+                <span>{t("settings.steam.backupBeforeWrite")}</span>
               </label>
               <label className="check-row">
                 <input type="checkbox" checked={steamForm.protonEnabled} onChange={(event) => setSteamForm({ ...steamForm, protonEnabled: event.target.checked })} />
-                <span>Preparar atalhos Windows para Proton no Linux</span>
+                <span>{t("settings.steam.protonEnabled")}</span>
               </label>
               <label>
-                <span>Ferramenta Proton</span>
+                <span>{t("settings.steam.protonToolLabel")}</span>
                 <input
                   value={steamForm.protonTool}
                   onChange={(event) => setSteamForm({ ...steamForm, protonTool: event.target.value })}
@@ -547,7 +581,7 @@ export function SettingsPage({
               </label>
               <button type="button" className="button button--primary button--small" onClick={() => void persistSteam()} disabled={savingSteam}>
                 {savingSteam ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}
-                Guardar Steam
+                {t("settings.steam.save")}
               </button>
             </div>
           )}
@@ -557,8 +591,8 @@ export function SettingsPage({
           <div className="settings-card__heading">
             <span className="settings-icon"><Wand2 size={19} /></span>
             <div>
-              <h2>Filtros automáticos de arte</h2>
-              <p>Usados na escolha da melhor imagem e nas galerias por tipo.</p>
+              <h2>{t("settings.artFilters.title")}</h2>
+              <p>{t("settings.artFilters.description")}</p>
             </div>
             <span className="stage-tag">SteamGridDB</span>
           </div>
@@ -566,9 +600,9 @@ export function SettingsPage({
             <div className="art-filter-grid">
               {(["grid", "hero", "logo", "icon"] as const).map((kind) => (
                 <div className="art-filter" key={kind}>
-                  <strong>{kind === "grid" ? "Capas" : kind === "hero" ? "Heroes" : kind === "logo" ? "Logos" : "Ícones"}</strong>
+                  <strong>{t(`settings.artFilters.kinds.${kind}`)}</strong>
                   <label>
-                    <span>Dimensões</span>
+                    <span>{t("settings.artFilters.dimensions")}</span>
                     <input
                       value={metadataForm[kind].dimensions.join(", ")}
                       onChange={(event) => updateKind(kind, { dimensions: parseDimensions(event.target.value) })}
@@ -577,7 +611,7 @@ export function SettingsPage({
                   </label>
                   <label className="check-row check-row--small">
                     <input type="checkbox" checked={metadataForm[kind].nsfw} onChange={(event) => updateKind(kind, { nsfw: event.target.checked })} />
-                    <span>Permitir NSFW</span>
+                    <span>{t("settings.artFilters.allowNsfw")}</span>
                   </label>
                 </div>
               ))}
@@ -587,11 +621,11 @@ export function SettingsPage({
             <div className="art-filter-footer">
               <label className="check-row">
                 <input type="checkbox" checked={metadataForm.autoApplyBest} onChange={(event) => setMetadataForm({ ...metadataForm, autoApplyBest: event.target.checked })} />
-                <span>Aplicar automaticamente a melhor arte ao encontrar um jogo</span>
+                <span>{t("settings.artFilters.autoApply")}</span>
               </label>
               <button type="button" className="button button--primary button--small" onClick={() => void persistMetadata()} disabled={savingMetadata}>
                 {savingMetadata ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}
-                Guardar filtros
+                {t("settings.artFilters.save")}
               </button>
             </div>
           )}
@@ -601,38 +635,38 @@ export function SettingsPage({
           <div className="settings-card__heading">
             <span className="settings-icon"><Database size={19} /></span>
             <div>
-              <h2>Manifesto Ludusavi</h2>
-              <p>Mapeia nomes de jogos para pastas de save no Windows e no Proton.</p>
+              <h2>{t("settings.manifest.title")}</h2>
+              <p>{t("settings.manifest.description")}</p>
             </div>
             <span className={`stage-tag ${manifest?.available ? "stage-tag--ok" : ""}`}>
-              {manifest?.available ? <><CheckCircle2 size={12} /> {manifest.gameCount.toLocaleString("pt-BR")}</> : "Não baixado"}
+              {manifest?.available ? <><CheckCircle2 size={12} /> {manifest.gameCount.toLocaleString("pt-BR")}</> : t("settings.manifest.notDownloaded")}
             </span>
           </div>
           {manifest?.available ? (
             <div className="key-status">
               <span className="key-status__icon"><Database size={17} /></span>
               <div>
-                <strong>{pluralize(manifest.gameCount, "jogo mapeado", "jogos mapeados")}</strong>
-                <small>{formatBytes(manifest.size)} · {manifest.updatedAt ? `atualizado ${formatAbsoluteDate(manifest.updatedAt)}` : "data desconhecida"}</small>
+                <strong>{t(manifest.gameCount === 1 ? "settings.manifest.gamesMapped_one" : "settings.manifest.gamesMapped_other", { count: manifest.gameCount })}</strong>
+                <small>{formatBytes(manifest.size)} · {manifest.updatedAt ? t("settings.manifest.updatedAt", { when: formatAbsoluteDate(manifest.updatedAt) }) : t("time.unknownDate")}</small>
               </div>
             </div>
           ) : (
             <div className="folder-empty">
               <Download size={22} />
-              <p>Nenhum manifesto local.</p>
+              <p>{t("settings.manifest.empty")}</p>
             </div>
           )}
           <div className="settings-inline-actions">
             <button type="button" className="button button--primary button--small" onClick={() => void downloadManifest()} disabled={manifestBusy}>
               {manifestBusy ? <LoaderCircle size={15} className="spin" /> : <Download size={15} />}
-              {manifest?.available ? "Atualizar manifesto" : "Baixar manifesto"}
+              {manifest?.available ? t("settings.manifest.refresh") : t("settings.manifest.download")}
             </button>
-            <button type="button" className="icon-button" onClick={() => void refreshInfrastructure()} aria-label="Atualizar status">
+            <button type="button" className="icon-button" onClick={() => void refreshInfrastructure()} aria-label={t("settings.manifest.refreshStatusAriaLabel")}>
               <RefreshCw size={15} />
             </button>
           </div>
           <p className="settings-hint">
-            Fonte oficial: github.com/mtkennerly/ludusavi-manifest, mantido por mtkennerly. O GameSync baixa o manifesto sozinho na primeira vez e guarda o arquivo no cache local, então ele funciona offline. Ele já cobre os saves locais de jogos da Epic e de emuladores de Xbox.
+            {t("settings.manifest.hint")}
           </p>
         </section>
 
@@ -640,11 +674,11 @@ export function SettingsPage({
           <div className="settings-card__heading">
             <span className="settings-icon"><Cloud size={19} /></span>
             <div>
-              <h2>Sincronização com a nuvem</h2>
-              <p>Sincronize seus saves pelo Google Drive em um clique.</p>
+              <h2>{t("settings.cloud.title")}</h2>
+              <p>{t("settings.cloud.description")}</p>
             </div>
             <span className={`stage-tag ${cloudReport?.available ? "stage-tag--ok" : ""}`}>
-              {cloudReport?.available ? <><CheckCircle2 size={12} /> rclone pronto</> : "rclone ausente"}
+              {cloudReport?.available ? <><CheckCircle2 size={12} /> {t("settings.cloud.rcloneReady")}</> : t("settings.cloud.rcloneMissing")}
             </span>
           </div>
           {cloudForm && (
@@ -654,11 +688,11 @@ export function SettingsPage({
                   {driveConnected ? <CheckCircle2 size={22} /> : <Cloud size={22} />}
                 </span>
                 <div className="cloud-connect__copy">
-                  <strong>{driveConnected ? "Google Drive conectado" : "Entrar com o Google Drive"}</strong>
+                  <strong>{driveConnected ? t("settings.cloud.driveConnected") : t("settings.cloud.driveConnect")}</strong>
                   <span>
                     {driveConnected
-                      ? "Sua conta está conectada e os saves já podem ser enviados para a nuvem. Clique em Sair para desconectar."
-                      : "O navegador abre a tela de autorização do Google. O token fica guardado no cofre do sistema."}
+                      ? t("settings.cloud.driveConnectedBody")
+                      : t("settings.cloud.driveConnectBody")}
                   </span>
                 </div>
                 {driveConnected ? (
@@ -670,7 +704,7 @@ export function SettingsPage({
                       disabled={connectingDrive || disconnectingDrive || savingCloud}
                     >
                       {connectingDrive ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}
-                      {connectingDrive ? "Aguardando…" : "Reconectar"}
+                      {connectingDrive ? t("settings.cloud.waiting") : t("settings.cloud.reconnect")}
                     </button>
                     <button
                       type="button"
@@ -679,7 +713,7 @@ export function SettingsPage({
                       disabled={connectingDrive || disconnectingDrive || savingCloud}
                     >
                       {disconnectingDrive ? <LoaderCircle size={15} className="spin" /> : <LogOut size={15} />}
-                      {disconnectingDrive ? "Saindo…" : "Sair"}
+                      {disconnectingDrive ? t("settings.cloud.signingOut") : t("settings.cloud.signOut")}
                     </button>
                   </div>
                 ) : (
@@ -690,7 +724,7 @@ export function SettingsPage({
                     disabled={connectingDrive || disconnectingDrive || savingCloud}
                   >
                     {connectingDrive ? <LoaderCircle size={16} className="spin" /> : <LogIn size={16} />}
-                    {connectingDrive ? "Aguardando…" : "Entrar com Google"}
+                    {connectingDrive ? t("settings.cloud.waiting") : t("settings.cloud.connectGoogle")}
                   </button>
                 )}
               </div>
@@ -699,8 +733,8 @@ export function SettingsPage({
                 <div className="cloud-wait" role="status">
                   <LoaderCircle size={18} className="spin" />
                   <div>
-                    <strong>Aguardando a autorização no navegador</strong>
-                    <span>Se a aba não abrir, procure a janela do Google no navegador padrão. O GameSync continua aberto aqui.</span>
+                    <strong>{t("settings.cloud.waitingTitle")}</strong>
+                    <span>{t("settings.cloud.waitingBody")}</span>
                   </div>
                 </div>
               )}
@@ -709,11 +743,11 @@ export function SettingsPage({
                 <div className="cloud-error" role="alert">
                   <TriangleAlert size={18} />
                   <div>
-                    <strong>Não foi possível conectar</strong>
+                    <strong>{t("settings.cloud.connectErrorTitle")}</strong>
                     <p>{driveError}</p>
                   </div>
                   <button type="button" className="button button--ghost button--tiny" onClick={() => void connectDrive()} disabled={connectingDrive}>
-                    Tentar de novo
+                    {t("settings.cloud.retry")}
                   </button>
                 </div>
               )}
@@ -721,11 +755,11 @@ export function SettingsPage({
               <div className="cloud-options">
                 <label className="check-row">
                   <input type="checkbox" checked={cloudForm.enabled} onChange={(event) => setCloudForm({ ...cloudForm, enabled: event.target.checked })} />
-                  <span>Ativar sincronização de saves com a nuvem</span>
+                  <span>{t("settings.cloud.enableLabel")}</span>
                 </label>
                 <label className="check-row">
                   <input type="checkbox" checked={cloudForm.autoSync} onChange={(event) => setCloudForm({ ...cloudForm, autoSync: event.target.checked })} />
-                  <span>Enviar automaticamente ao criar um snapshot</span>
+                  <span>{t("settings.cloud.autoSyncLabel")}</span>
                 </label>
                 <label className="check-row">
                   <input
@@ -733,7 +767,7 @@ export function SettingsPage({
                     checked={cloudForm.configSync}
                     onChange={(event) => setCloudForm({ ...cloudForm, configSync: event.target.checked })}
                   />
-                  <span>Guardar a configuração do app no Drive (busca ao abrir em outro PC)</span>
+                  <span>{t("settings.cloud.configSyncLabel")}</span>
                 </label>
               </div>
 
@@ -745,7 +779,7 @@ export function SettingsPage({
                   disabled={!driveConnected || configBusy !== null || savingCloud}
                 >
                   {configBusy === "push" ? <LoaderCircle size={15} className="spin" /> : <CloudUpload size={15} />}
-                  Enviar config
+                  {t("settings.cloud.pushConfig")}
                 </button>
                 <button
                   type="button"
@@ -754,11 +788,11 @@ export function SettingsPage({
                   disabled={!driveConnected || configBusy !== null || savingCloud}
                 >
                   {configBusy === "pull" ? <LoaderCircle size={15} className="spin" /> : <CloudDownload size={15} />}
-                  Buscar config
+                  {t("settings.cloud.pullConfig")}
                 </button>
                 <span className="cloud-runtime">
                   <Cloud size={13} />
-                  Configuração fica em {cloudForm.folder || "GameSync"}/app/config.json
+                  {t("settings.cloud.configLocation", { folder: cloudForm.folder || "GameSync" })}
                 </span>
               </div>
 
@@ -770,22 +804,22 @@ export function SettingsPage({
                   disabled={backupBusy || busy}
                 >
                   {backupBusy ? <LoaderCircle size={15} className="spin" /> : <PackageOpen size={15} />}
-                  {backupBusy ? "Fazendo backup…" : "Backup de todos os saves"}
+                  {backupBusy ? t("settings.cloud.backupRunning") : t("settings.cloud.backupAll")}
                 </button>
                 <span className="cloud-runtime">
                   <HardDrive size={13} />
-                  {backupSummary ?? "Snapshot de cada jogo com save e envio ao Drive."}
+                  {backupSummary ?? t("settings.cloud.backupHint")}
                 </span>
               </div>
 
               <div className="settings-inline-actions">
                 <button type="button" className="button button--secondary button--small" onClick={() => void persistCloud()} disabled={savingCloud}>
                   {savingCloud ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}
-                  Guardar ajustes
+                  {t("settings.cloud.saveSettings")}
                 </button>
                 <span className="cloud-runtime">
                   <HardDrive size={13} />
-                  {cloudReport?.version ?? cloudReport?.message ?? "Verificando rclone…"}
+                  {cloudReport?.version ?? cloudReport?.message ?? t("settings.cloud.checkingRclone")}
                 </span>
               </div>
 
@@ -795,8 +829,8 @@ export function SettingsPage({
                 aria-expanded={advancedOpen}
                 onClick={() => setAdvancedOpen((current) => !current)}
               >
-                <span>Avançado</span>
-                <small>Provedor, remote, pastas, rclone e credenciais</small>
+                <span>{t("settings.cloud.advanced")}</span>
+                <small>{t("settings.cloud.advancedHint")}</small>
                 <ChevronDown size={15} className={advancedOpen ? "is-open" : ""} />
               </button>
 
@@ -804,30 +838,30 @@ export function SettingsPage({
                 <div className="cloud-advanced">
                   <div className="settings-field-grid">
                     <label>
-                      <span>Provedor</span>
+                      <span>{t("settings.cloud.providerLabel")}</span>
                       <select value={cloudForm.provider} onChange={(event) => setCloudForm({ ...cloudForm, provider: event.target.value })}>
-                        {CLOUD_PROVIDERS.map((provider) => <option key={provider.id} value={provider.id}>{provider.label}</option>)}
+                        {CLOUD_PROVIDERS.map((provider) => <option key={provider.id} value={provider.id}>{provider.labelKey ? t(provider.labelKey) : provider.label}</option>)}
                       </select>
                     </label>
                     <label>
-                      <span>Remote do rclone</span>
+                      <span>{t("settings.cloud.remoteLabel")}</span>
                       <input value={cloudForm.remote ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, remote: event.target.value || null })} placeholder="gdrive:" />
                     </label>
                     <label>
-                      <span>Pasta dentro do remote</span>
+                      <span>{t("settings.cloud.folderLabel")}</span>
                       <input value={cloudForm.folder} onChange={(event) => setCloudForm({ ...cloudForm, folder: event.target.value })} placeholder="GameSync" />
                     </label>
                     <label>
-                      <span>Versões mantidas (1–5)</span>
+                      <span>{t("settings.cloud.keepVersionsLabel")}</span>
                       <input type="number" min={1} max={5} value={cloudForm.keepVersions} onChange={(event) => setCloudForm({ ...cloudForm, keepVersions: Number(event.target.value) || 1 })} />
                     </label>
                     <label>
-                      <span>Caminho do rclone (opcional)</span>
-                      <input value={cloudForm.rclonePath ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, rclonePath: event.target.value || null })} placeholder="Detectar no PATH" />
+                      <span>{t("settings.cloud.rclonePathLabel")}</span>
+                      <input value={cloudForm.rclonePath ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, rclonePath: event.target.value || null })} placeholder={t("settings.cloud.rclonePathPlaceholder")} />
                     </label>
                     <label>
-                      <span>rclone.conf externo (opcional)</span>
-                      <input value={cloudForm.remoteConfigPath ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, remoteConfigPath: event.target.value || null })} placeholder="Usar credenciais do cofre" />
+                      <span>{t("settings.cloud.remoteConfigLabel")}</span>
+                      <input value={cloudForm.remoteConfigPath ?? ""} onChange={(event) => setCloudForm({ ...cloudForm, remoteConfigPath: event.target.value || null })} placeholder={t("settings.cloud.remoteConfigPlaceholder")} />
                     </label>
                   </div>
 
@@ -835,28 +869,28 @@ export function SettingsPage({
 
                   <div className="settings-subheading">
                     <div>
-                      <h3>Credenciais do rclone</h3>
-                      <p>O conteúdo de rclone.conf fica no cofre do sistema, nunca no config.json.</p>
+                      <h3>{t("settings.cloud.credentialsTitle")}</h3>
+                      <p>{t("settings.cloud.credentialsDescription")}</p>
                     </div>
                     <span className={`stage-tag ${credentials?.configured ? "stage-tag--ok" : ""}`}>
-                      {credentials?.configured ? <><ShieldCheck size={12} /> No cofre</> : "Não configuradas"}
+                      {credentials?.configured ? <><ShieldCheck size={12} /> {t("settings.cloud.inVault")}</> : t("settings.cloud.notConfigured")}
                     </span>
                   </div>
                   {credentials?.configured ? (
                     <div className="key-status">
                       <span className="key-status__icon"><KeyRound size={17} /></span>
                       <div>
-                        <strong>Credenciais guardadas</strong>
-                        <small>{credentials.source ?? "Cofre do sistema"} · remotes disponíveis para o rclone</small>
+                        <strong>{t("settings.cloud.credentialsStored")}</strong>
+                        <small>{t("settings.cloud.credentialsSourceHint", { source: credentials.source ?? t("settings.cloud.credentialsSource") })}</small>
                       </div>
-                      <button type="button" className="icon-button icon-button--danger" onClick={() => void clearCredentials()} disabled={savingCredentials} aria-label="Remover credenciais">
+                      <button type="button" className="icon-button icon-button--danger" onClick={() => void clearCredentials()} disabled={savingCredentials} aria-label={t("settings.cloud.credentialsRemoveAriaLabel")}>
                         {savingCredentials ? <LoaderCircle size={15} className="spin" /> : <Trash2 size={15} />}
                       </button>
                     </div>
                   ) : (
                     <div className="settings-form">
                       <label>
-                        <span>Conteúdo do rclone.conf</span>
+                        <span>{t("settings.cloud.credentialsLabel")}</span>
                         <textarea
                           rows={5}
                           value={credentialsDraft}
@@ -867,12 +901,12 @@ export function SettingsPage({
                       </label>
                       <button type="button" className="button button--primary button--small" onClick={() => void storeCredentials()} disabled={savingCredentials || !credentialsDraft.trim()}>
                         {savingCredentials ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}
-                        Validar e guardar
+                        {t("settings.grid.validate")}
                       </button>
                     </div>
                   )}
                   <p className="settings-hint">
-                    Gere o arquivo com <strong>rclone config</strong> em qualquer máquina. Se o Google limitar o login automático, use esta opção para importar credenciais próprias.
+                    {t("settings.cloud.credentialsHintBefore")} <strong>rclone config</strong>{t("settings.cloud.credentialsHintAfter")}
                   </p>
                 </div>
               )}
@@ -884,13 +918,13 @@ export function SettingsPage({
           <div className="settings-card__heading">
             <span className="settings-icon"><PackageOpen size={19} /></span>
             <div>
-              <h2>Backup em ZIP</h2>
-              <p>Exporte e importe saves sem depender da nuvem.</p>
+              <h2>{t("settings.zip.title")}</h2>
+              <p>{t("settings.zip.description")}</p>
             </div>
-            <span className="stage-tag stage-tag--ok">Disponível</span>
+            <span className="stage-tag stage-tag--ok">{t("settings.zip.available")}</span>
           </div>
           <p className="settings-hint">
-            Use <strong>Importar ZIP</strong> na biblioteca ou selecione jogos e escolha <strong>Exportar ZIP</strong>. O arquivo inclui manifest.json, SHA-256 por arquivo e AES-256 opcional.
+            {t("settings.zip.hintBefore")} <strong>{t("settings.zip.importAction")}</strong> {t("settings.zip.hintMiddle")} <strong>{t("settings.zip.exportAction")}</strong>{t("settings.zip.hintAfter")}
           </p>
         </section>
 
@@ -898,29 +932,29 @@ export function SettingsPage({
           <div className="settings-card__heading">
             <span className="settings-icon"><ShieldCheck size={19} /></span>
             <div>
-              <h2>Sobre esta build</h2>
-              <p>GameSync 1.3.10 · Tauri 2 + React · Windows e Linux</p>
+              <h2>{t("settings.about.title")}</h2>
+              <p>{t("settings.about.description")}</p>
             </div>
           </div>
           <p className="settings-hint">
-            Biblioteca completa com capas da SteamGridDB, atalhos e Proton, snapshots e nuvem via rclone, backup ZIP e restauração seletiva.
+            {t("settings.about.hint")}
           </p>
           <div className="credits">
             <p className="credits__line">
-              <strong>Criado e mantido por</strong> JonyGOi (Jony)
+              <strong>{t("settings.about.authorLabel")}</strong> JonyGOi (Jony)
             </p>
             <p className="credits__line">
-              <strong>Nome nos créditos</strong> João Pedro Favoni Fernandes
+              <strong>{t("settings.about.creditNameLabel")}</strong> {t("settings.about.creditName")}
             </p>
             <p className="credits__line">
-              <strong>Manifesto de saves</strong> Ludusavi Manifest, de mtkennerly (dados públicos de saves)
+              <strong>{t("settings.about.savesManifestLabel")}</strong> {t("settings.about.savesManifest")}
             </p>
             <p className="credits__line">
-              <strong>Nuvem e remotes</strong> rclone · <strong>Capas</strong> SteamGridDB, Steam, GOG, Wikipedia, YouTube
+              <strong>{t("settings.about.cloudAndRemotesLabel")}</strong> {t("settings.about.cloudAndRemotes")} · <strong>{t("settings.about.artworkLabel")}</strong> {t("settings.about.artworkSources")}
             </p>
           </div>
           <button type="button" className="button button--ghost button--small" onClick={onShowOnboarding}>
-            <Wand2 size={15} /> Rever apresentação
+            <Wand2 size={15} /> {t("settings.about.showOnboarding")}
           </button>
         </section>
 
@@ -929,18 +963,17 @@ export function SettingsPage({
             <div className="settings-card__heading">
               <span className="settings-icon"><EyeOff size={19} /></span>
               <div>
-                <h2>Jogos ocultos</h2>
+                <h2>{t("settings.hidden.title")}</h2>
                 <p>
-                  {config?.metadata.hiddenGames.length}{" "}
-                  {config?.metadata.hiddenGames.length === 1 ? "jogo escondido" : "jogos escondidos"} da biblioteca.
+                  {t(config?.metadata.hiddenGames.length === 1 ? "settings.hidden.count_one" : "settings.hidden.count_other", { count: config?.metadata.hiddenGames.length ?? 0 })}
                 </p>
               </div>
             </div>
             <p className="settings-hint">
-              Os jogos continuam no PC e podem ser mostrados de novo a qualquer momento.
+              {t("settings.hidden.hint")}
             </p>
             <button type="button" className="button button--secondary button--small" onClick={onUnhideAll} disabled={busy}>
-              <Eye size={15} /> Mostrar todos de novo
+              <Eye size={15} /> {t("settings.hidden.showAll")}
             </button>
           </section>
         )}

@@ -2,11 +2,13 @@ mod archive;
 mod commands;
 pub mod config;
 pub mod games;
+mod i18n;
 mod metadata;
 mod paths;
 mod saves;
 mod security;
 pub mod steam_shortcuts;
+mod system_locale;
 
 // Os testes de integração (tests/) precisam enxergar a lógica de atalhos da
 // Steam e os jogos como o app os vê. Não muda nada no binário final.
@@ -53,6 +55,18 @@ pub fn run() {
         .plugin(log_builder.build())
         .setup(|app| {
             let config_dir = paths::config_dir(app.handle())?;
+            // Idioma das mensagens do backend: o salvo na configuração ou, se
+            // ainda não houver, o do sistema (pt-BR é o padrão de quem é pt*).
+            let saved_language = match config::load(app.handle()) {
+                Ok(config) => config.language,
+                Err(_) => None,
+            };
+            let locale = saved_language
+                .as_deref()
+                .filter(|code| system_locale::is_supported(code))
+                .map(i18n::Locale::from_code);
+            i18n::set_locale(locale);
+            log::info!("Idioma do backend: {}", i18n::resolved_code(locale));
             log::info!("GameSync iniciado; configuração em {:?}", config_dir);
             #[cfg(feature = "portable")]
             if let Some(root) = paths::portable_root() {
@@ -97,6 +111,8 @@ pub fn run() {
             commands::set_game_hidden,
             commands::clear_hidden_games,
             commands::get_config,
+            commands::system_language,
+            commands::save_language,
             commands::complete_onboarding,
             commands::add_manual_folders,
             commands::remove_manual_folder,

@@ -2,6 +2,9 @@ use std::fs;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
+use crate::args;
+use crate::i18n::{self, Msg};
+
 /// Pasta de dados ao lado do executável no build portátil.
 #[cfg(feature = "portable")]
 pub fn portable_root() -> Option<PathBuf> {
@@ -17,7 +20,9 @@ pub fn portable_root() -> Option<PathBuf> {
 
 fn ensure(dir: PathBuf) -> Result<PathBuf, String> {
     fs::create_dir_all(&dir)
-        .map_err(|error| format!("Não foi possível criar {}: {error}", dir.display()))?;
+        .map_err(|error| {
+            i18n::t_with(Msg::PathsCreateDirFailed, args!["path" => dir.display(), "error" => error])
+        })?;
     Ok(dir)
 }
 
@@ -27,7 +32,7 @@ pub fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
     }
     app.path()
         .app_config_dir()
-        .map_err(|error| format!("Não foi possível localizar a pasta de configuração: {error}"))
+        .map_err(|error| i18n::t_error(Msg::PathsConfigDirFailed, &error))
         .and_then(ensure)
 }
 
@@ -37,7 +42,7 @@ pub fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     }
     app.path()
         .app_data_dir()
-        .map_err(|error| format!("Não foi possível localizar a pasta de dados: {error}"))
+        .map_err(|error| i18n::t_error(Msg::PathsDataDirFailed, &error))
         .and_then(ensure)
 }
 
@@ -47,7 +52,7 @@ pub fn cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
     }
     app.path()
         .app_cache_dir()
-        .map_err(|error| format!("Cache indisponível: {error}"))
+        .map_err(|error| i18n::t_error(Msg::PathsCacheUnavailable, &error))
         .and_then(ensure)
 }
 

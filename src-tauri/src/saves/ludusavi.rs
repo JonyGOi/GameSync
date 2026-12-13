@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::args;
 use crate::games::Game;
+use crate::i18n::{self, Msg};
 
 pub const MANIFEST_URL: &str =
     "https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/master/data/manifest.yaml";
@@ -92,7 +94,7 @@ fn is_save_path(tags: &[String], path: &str) -> bool {
 impl Manifest {
     pub fn parse(contents: &str) -> Result<Self, String> {
         let root: HashMap<String, ManifestGame> = serde_yaml::from_str(contents)
-            .map_err(|error| format!("O manifesto Ludusavi está inválido: {error}"))?;
+            .map_err(|error| i18n::t_error(Msg::LudusaviManifestInvalid, &error))?;
         let mut games: HashMap<String, Vec<String>> = HashMap::with_capacity(root.len());
         let mut searched: HashMap<String, Vec<String>> = HashMap::with_capacity(root.len());
         let mut aliases = HashMap::new();
@@ -154,7 +156,7 @@ impl Manifest {
             }
         }
         if games.is_empty() {
-            return Err("O manifesto Ludusavi não contém jogos.".to_string());
+            return Err(i18n::t(Msg::LudusaviManifestNoGames, &[]));
         }
         Ok(Self {
             games,
@@ -317,10 +319,10 @@ pub fn load_manifest_cached(path: &Path) -> Result<std::sync::Arc<Manifest>, Str
         }
     }
     let contents = std::fs::read_to_string(path).map_err(|error| {
-        format!(
-            "Não foi possível ler o manifesto em {}: {error}",
-            path.display()
-        )
+        i18n::t_with(Msg::LudusaviManifestReadFailed, args![
+            "path" => path.display(),
+            "error" => error,
+        ])
     })?;
     let manifest = std::sync::Arc::new(Manifest::parse(&contents)?);
     if let Ok(mut cache) = MANIFEST_CACHE.lock() {
@@ -521,7 +523,7 @@ pub fn map_windows_to_proton(path: &Path, prefix: &Path) -> Result<PathBuf, Stri
     let value = path.to_string_lossy().replace('\\', "/");
     let bytes = value.as_bytes();
     if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'/' {
-        return Err("O caminho não é absoluto do Windows.".to_string());
+        return Err(i18n::t(Msg::LudusaviPathNotWindowsAbsolute, &[]));
     }
     let mut rest = value[3..].trim_start_matches('/').split('/');
     let first = rest.next().unwrap_or_default();

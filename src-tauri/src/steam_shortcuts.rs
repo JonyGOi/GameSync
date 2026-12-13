@@ -3,9 +3,11 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::args;
 use crate::config::AppConfig;
 use crate::games::scanners::steam;
 use crate::games::{Game, Launcher};
+use crate::i18n::{self, Msg};
 
 const MARKER: &str = "gamesync:";
 
@@ -55,10 +57,10 @@ fn read_c_string(bytes: &[u8], position: &mut usize) -> Result<String, String> {
         *position += 1;
     }
     if *position >= bytes.len() {
-        return Err("String binária sem terminador.".to_string());
+        return Err(i18n::t(Msg::SteamBinUnterminatedString, &[]));
     }
     let value = std::str::from_utf8(&bytes[start..*position])
-        .map_err(|_| "String binária não é UTF-8 válida.".to_string())?
+        .map_err(|_| i18n::t(Msg::SteamBinNotUtf8, &[]))?
         .to_string();
     *position += 1;
     Ok(value)
@@ -68,7 +70,7 @@ fn read_i32(bytes: &[u8], position: &mut usize) -> Result<i32, String> {
     let end = position.saturating_add(4);
     let values = bytes
         .get(*position..end)
-        .ok_or_else(|| "Inteiro truncado no arquivo binário.".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::SteamBinTruncatedInt, &[]))?;
     *position = end;
     Ok(i32::from_le_bytes([
         values[0], values[1], values[2], values[3],
@@ -79,7 +81,7 @@ fn read_u64(bytes: &[u8], position: &mut usize) -> Result<u64, String> {
     let end = position.saturating_add(8);
     let values = bytes
         .get(*position..end)
-        .ok_or_else(|| "Inteiro de 64 bits truncado.".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::SteamBinTruncatedInt, &[]))?;
     *position = end;
     Ok(u64::from_le_bytes([
         values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7],
@@ -92,7 +94,7 @@ fn parse_map(
     depth: usize,
 ) -> Result<Vec<(String, BinValue)>, String> {
     if depth > 32 {
-        return Err("Bloco binário aninhado demais.".to_string());
+        return Err(i18n::t(Msg::SteamBinNestedTooDeep, &[]));
     }
     let mut entries = Vec::new();
     while *position < bytes.len() {
@@ -124,19 +126,22 @@ fn parse_map(
                 entries.push((key, BinValue::UInt64(read_u64(bytes, position)?)));
             }
             other => {
-                return Err(format!("Tipo binário desconhecido 0x{other:02x}."));
+                return Err(i18n::t_with(
+            Msg::SteamBinUnknownType,
+            args!["byte" => format!("{other:02x}")],
+        ));
             }
         }
     }
     if depth == 0 {
         return Ok(entries);
     }
-    Err("Arquivo binário sem marcador de fim.".to_string())
+    Err(i18n::t(Msg::SteamBinNoEndMarker, &[]))
 }
 
 fn write_c_string(out: &mut Vec<u8>, value: &str) -> Result<(), String> {
     if value.contains('\0') {
-        return Err("Texto contém byte nulo.".to_string());
+        return Err(i18n::t(Msg::SteamBinNullByte, &[]));
     }
     out.extend_from_slice(value.as_bytes());
     out.push(0);
@@ -181,13 +186,13 @@ pub fn parse_shortcuts(bytes: &[u8]) -> Result<Vec<(String, BinValue)>, String> 
     let mut position = 0;
     let root = parse_map(bytes, &mut position, 0)?;
     if position != bytes.len() {
-        return Err("Dados extras depois do fim do shortcuts.vdf.".to_string());
+        return Err(i18n::t(Msg::SteamBinNoEndMarker, &[]));
     }
     // A Steam exige o byte de fim do mapa raiz; sem ele trata o arquivo como
     // corrompido e descarta todos os atalhos. Antes o parser aceitava terminar
     // no tamanho exato, então isso passava despercebido nos testes.
     if position == 0 || bytes[position - 1] != 0x08 {
-        return Err("Falta o byte de fim (0x08) do mapa raiz do shortcuts.vdf.".to_string());
+        return Err(i18n::t(Msg::SteamBinNoEndMarker, &[]));
     }
     let shortcuts = root
         .iter()
@@ -510,13 +515,13 @@ fn find_matching_brace(text: &str, open: usize) -> Option<usize> {
 fn ensure_compat_mapping(text: &str, appid: i32, tool: &str) -> Result<String, String> {
     let map_start = text
         .find("\"CompatToolMapping\"")
-        .ok_or_else(|| "CompatToolMapping não existe no config.vdf.".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::SteamCompatToolMissing, &[]))?;
     let open = text[map_start..]
         .find('{')
         .map(|offset| map_start + offset)
-        .ok_or_else(|| "CompatToolMapping inválido.".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::SteamCompatToolInvalid, &[]))?;
     let close = find_matching_brace(text, open)
-        .ok_or_else(|| "CompatToolMapping sem fechamento.".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::SteamCompatToolInvalid, &[]))?;
     let section = &text[open + 1..close];
     let needle = format!("\"{appid}\"");
     if section.contains(&needle) {
@@ -547,13 +552,13 @@ fn backup_file(path: &Path) -> Option<PathBuf> {
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
-            .map_err(|error| format!("Não foi possível criar a pasta da Steam: {error}"))?;
+            .map_err(|error| i18n::t_error(Msg::SteamDirCreateFailed, &error))?;
     }
     let temporary = path.with_extension("vdf.tmp");
     fs::write(&temporary, bytes)
-        .map_err(|error| format!("Não foi possível gravar o shortcuts.vdf: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::SteamShortcutsWriteFailed, &error))?;
     fs::rename(&temporary, path)
-        .map_err(|error| format!("Não foi possível concluir o shortcuts.vdf: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::SteamShortcutsFinishFailed, &error))?;
     Ok(())
 }
 
@@ -565,10 +570,10 @@ fn write_compat_mapping(
 ) -> Result<Option<PathBuf>, String> {
     let path = root.join("config/config.vdf");
     if !path.exists() {
-        return Err("config.vdf da Steam não foi encontrado.".to_string());
+        return Err(i18n::t(Msg::SteamConfigMissing, &[]));
     }
     let contents = fs::read_to_string(&path)
-        .map_err(|error| format!("Não foi possível ler o config.vdf: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::SteamConfigReadFailed, &error))?;
     let updated = ensure_compat_mapping(&contents, appid, tool)?;
     if updated == contents {
         return Ok(None);
@@ -672,7 +677,7 @@ pub fn sync_artwork_for_game(app_config: &AppConfig, game_id: &str) -> Result<us
                 None
             }
         })
-        .ok_or_else(|| "Esse jogo ainda não tem atalho na Steam.".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::SteamShortcutMissing, &[]))?;
     let copied = copy_artwork(game_id, &root, &user, appid, app_config);
     Ok(copied.len())
 }
@@ -798,11 +803,9 @@ pub struct SteamRemoveResult {
 }
 
 fn context(config: &AppConfig) -> Result<(PathBuf, String, PathBuf), String> {
-    let root = steam_root(config).ok_or_else(|| {
-        "A instalação da Steam não foi encontrada. Informe o caminho nas configurações.".to_string()
-    })?;
+    let root = steam_root(config).ok_or_else(|| i18n::t(Msg::SteamInstallNotFound, &[]))?;
     let user = active_user(&root, config.steam.user_id.as_deref())
-        .ok_or_else(|| "Nenhum perfil da Steam foi encontrado.".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::SteamProfileNotFound, &[]))?;
     let path = root
         .join("userdata")
         .join(&user)
@@ -825,11 +828,11 @@ pub fn read_entries(path: &Path) -> Result<Vec<(String, BinValue)>, String> {
         return Ok(Vec::new());
     }
     let bytes =
-        fs::read(path).map_err(|error| format!("Não foi possível ler o shortcuts.vdf: {error}"))?;
+        fs::read(path).map_err(|error| i18n::t_error(Msg::SteamShortcutsReadFailed, &error))?;
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
-    parse_shortcuts(&bytes).map_err(|error| format!("shortcuts.vdf inválido: {error}"))
+    parse_shortcuts(&bytes).map_err(|error| i18n::t_error(Msg::SteamShortcutsInvalid, &error))
 }
 
 /// A Steam está rodando? Quando está, ela mantém os atalhos em memória e
@@ -909,9 +912,7 @@ fn pedir_fechamento_steam(root: &Path) -> Result<(), String> {
             .spawn()
             .map(|_| ());
         via_protocolo.map_err(|error| {
-            format!(
-                "Não foi possível pedir para a Steam fechar: {error}. Feche pelo menu Steam → Sair."
-            )
+            i18n::t_with(Msg::SteamCloseRequestFailedExitMenu, args!["error" => error])
         })
     }
     #[cfg(not(windows))]
@@ -921,7 +922,7 @@ fn pedir_fechamento_steam(root: &Path) -> Result<(), String> {
             .args(["-TERM", "-x", "steam"])
             .status()
             .map(|_| ())
-            .map_err(|error| format!("Não foi possível pedir para a Steam fechar: {error}"))
+            .map_err(|error| i18n::t_error(Msg::SteamCloseRequestFailed, &error))
     }
 }
 
@@ -930,13 +931,13 @@ fn abrir_steam(root: &Path) -> Result<(), String> {
     {
         let exe = root.join("steam.exe");
         if !exe.is_file() {
-            return Err(format!("Não encontrei a Steam em {}.", exe.display()));
+            return Err(i18n::t_with(Msg::SteamExeNotFoundAt, args!["path" => exe.display()]));
         }
         std::process::Command::new(exe)
             .current_dir(root)
             .spawn()
             .map(|_| ())
-            .map_err(|error| format!("Não foi possível abrir a Steam: {error}"))
+            .map_err(|error| i18n::t_error(Msg::SteamOpenFailed, &error))
     }
     #[cfg(not(windows))]
     {
@@ -949,7 +950,7 @@ fn abrir_steam(root: &Path) -> Result<(), String> {
         std::process::Command::new(alvo)
             .spawn()
             .map(|_| ())
-            .map_err(|error| format!("Não foi possível abrir a Steam: {error}"))
+            .map_err(|error| i18n::t_error(Msg::SteamOpenFailed, &error))
     }
 }
 
@@ -966,16 +967,13 @@ pub struct SteamRestartResult {
 /// atrapalharia quem está adicionando vários jogos seguidos.
 pub fn restart(app_config: &AppConfig) -> Result<SteamRestartResult, String> {
     let root = steam_root(app_config)
-        .ok_or_else(|| "Não encontrei a instalação da Steam.".to_string())?;
+        .ok_or_else(|| i18n::t(Msg::SteamInstallNotFoundShort, &[]))?;
     let estava_rodando = steam_is_running();
     if estava_rodando {
         pedir_fechamento_steam(&root)?;
         let tempo = std::time::Duration::from_millis(500);
         if !esperar_steam_fechar(&steam_is_running, 60, tempo) {
-            return Err(
-                "A Steam não fechou em 30 segundos. Feche pelo menu Steam → Sair e abra de novo."
-                    .to_string(),
-            );
+            return Err(i18n::t(Msg::SteamCloseTimeout, &[]));
         }
         // Ela grava os arquivos de perfil logo antes de encerrar. Abrir em cima
         // disso pode fazer a nova instância descartar o que acabou de ser
@@ -1085,9 +1083,9 @@ pub fn restore_shortcut(
 ) -> Result<bool, String> {
     let (root, _, path) = context(app_config)?;
     if !executable.is_file() {
-        return Err(format!(
-            "O executável {} não existe neste computador.",
-            executable.display()
+        return Err(i18n::t_with(
+            Msg::SteamExeMissing,
+            args!["path" => executable.display()],
         ));
     }
     let mut entries = read_entries(&path)?;
@@ -1239,7 +1237,7 @@ fn remove_duplicate_marker(
 
 pub fn add_games(app_config: &AppConfig, games: &[Game]) -> Result<SteamWriteResult, String> {
     if games.is_empty() {
-        return Err("Nenhum jogo foi selecionado.".to_string());
+        return Err(i18n::t(Msg::SteamGamesNoneSelected, &[]));
     }
     let (root, user, path) = context(app_config)?;
     let mut entries = read_entries(&path)?;
@@ -1376,7 +1374,7 @@ pub fn remove_games(
     game_ids: &[String],
 ) -> Result<SteamRemoveResult, String> {
     if game_ids.is_empty() {
-        return Err("Nenhum jogo foi selecionado.".to_string());
+        return Err(i18n::t(Msg::SteamGamesNoneSelected, &[]));
     }
     let (_, _, path) = context(app_config)?;
     let entries = read_entries(&path)?;
@@ -1384,10 +1382,7 @@ pub fn remove_games(
         .into_iter()
         .partition(|entry| marca_pertence(entry, game_ids));
     if removed.is_empty() {
-        return Err(
-            "Nenhum atalho pertencente ao GameSync foi encontrado para os jogos selecionados."
-                .to_string(),
-        );
+        return Err(i18n::t(Msg::SteamShortcutsNoneOwned, &[]));
     }
     let backup_path = if app_config.steam.backup_before_write {
         backup_file(&path)
@@ -1416,7 +1411,7 @@ pub fn remove_owned(app_config: &AppConfig) -> Result<SteamRemoveResult, String>
                 .is_some_and(|value| value.starts_with(MARKER))
         });
     if removed.is_empty() {
-        return Err("A Steam não tem atalhos criados pelo GameSync.".to_string());
+        return Err(i18n::t(Msg::SteamShortcutsNoneAtAll, &[]));
     }
     let backup_path = if app_config.steam.backup_before_write {
         backup_file(&path)

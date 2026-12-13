@@ -14,8 +14,10 @@ use tauri::AppHandle;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
+use crate::args;
 use crate::config::{self, AppConfig};
 use crate::games::Game;
+use crate::i18n::{self, Msg};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,8 +123,12 @@ fn data_root(app: &AppHandle) -> Result<PathBuf, String> {
 
 pub fn versions_root(app: &AppHandle) -> Result<PathBuf, String> {
     let root = data_root(app)?.join("saves").join("versions");
-    fs::create_dir_all(&root)
-        .map_err(|error| format!("Não foi possível criar {}: {error}", root.display()))?;
+    fs::create_dir_all(&root).map_err(|error| {
+        i18n::t_with(Msg::PathsCreateDirFailed, args![
+            "path" => root.display(),
+            "error" => error,
+        ])
+    })?;
     Ok(root)
 }
 
@@ -139,29 +145,37 @@ fn load_index(app: &AppHandle) -> Result<VersionIndex, String> {
         });
     }
     let contents = fs::read_to_string(&path)
-        .map_err(|error| format!("Não foi possível ler o índice de saves: {error}"))?;
-    serde_json::from_str(&contents).map_err(|error| format!("Índice de saves inválido: {error}"))
+        .map_err(|error| i18n::t_error(Msg::SavesIndexReadFailed, &error))?;
+    serde_json::from_str(&contents).map_err(|error| i18n::t_error(Msg::SavesIndexInvalid, &error))
 }
 
 fn save_index(app: &AppHandle, index: &VersionIndex) -> Result<(), String> {
     let path = index_path(app)?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("Não foi possível criar {}: {error}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            i18n::t_with(Msg::PathsCreateDirFailed, args![
+                "path" => parent.display(),
+                "error" => error,
+            ])
+        })?;
     }
     let temp = path.with_extension("json.tmp");
     let contents = serde_json::to_string_pretty(index)
-        .map_err(|error| format!("Não foi possível serializar o índice: {error}"))?;
-    fs::write(&temp, contents)
-        .map_err(|error| format!("Não foi possível escrever {}: {error}", temp.display()))?;
+        .map_err(|error| i18n::t_error(Msg::SavesIndexSerializeFailed, &error))?;
+    fs::write(&temp, contents).map_err(|error| {
+        i18n::t_with(Msg::SavesIndexWriteFailed, args![
+            "path" => temp.display(),
+            "error" => error,
+        ])
+    })?;
     if path.exists() {
         fs::remove_file(&path).ok();
     }
     fs::rename(&temp, &path).map_err(|error| {
-        format!(
-            "Não foi possível salvar o índice em {}: {error}",
-            path.display()
-        )
+        i18n::t_with(Msg::SavesIndexSaveFailed, args![
+            "path" => path.display(),
+            "error" => error,
+        ])
     })?;
     Ok(())
 }
@@ -235,26 +249,22 @@ pub fn discover_locations(
                             .iter()
                             .map(|path| (path.clone(), "ludusavi".to_string())),
                     );
-                    manifest_status =
-                        format!("Manifesto Ludusavi: {} jogos", manifest.game_count());
+                    manifest_status = i18n::t_with(Msg::SavesManifestStatusGameCount, args![
+                        "count" => manifest.game_count(),
+                    ]);
                 } else {
-                    manifest_status = "Jogo não encontrado no manifesto Ludusavi".to_string();
-                    manifest_hint = Some(
-                        "Você pode adicionar uma pasta de saves manualmente nas configurações do jogo."
-                            .to_string(),
-                    );
+                    manifest_status = i18n::t(Msg::SavesManifestStatusGameNotFound, &[]);
+                    manifest_hint = Some(i18n::t(Msg::SavesManifestStatusAddFolderHint, &[]));
                 }
             }
             Err(error) => {
                 manifest_status = error;
-                manifest_hint =
-                    Some("Atualize o manifesto nas configurações de saves.".to_string());
+                manifest_hint = Some(i18n::t(Msg::SavesManifestStatusUpdateHint, &[]));
             }
         }
     } else {
-        manifest_status = "Manifesto Ludusavi ainda não baixado".to_string();
-        manifest_hint =
-            Some("Abrir as configurações de saves baixa o manifesto automaticamente.".to_string());
+        manifest_status = i18n::t(Msg::SavesManifestStatusNotDownloaded, &[]);
+        manifest_hint = Some(i18n::t(Msg::SavesManifestStatusDownloadHint, &[]));
     }
     for path in ludusavi::builtin_locations(game) {
         raw.push((path, "builtin".to_string()));
@@ -332,32 +342,41 @@ pub fn inspect_game(app: &AppHandle, config: &AppConfig, game: &Game) -> Result<
 }
 
 fn safe_relative(path: &Path, base: &Path) -> Result<PathBuf, String> {
-    let relative = path
-        .strip_prefix(base)
-        .map_err(|_| format!("Arquivo fora da pasta de saves: {}", path.display()))?;
+    let relative = path.strip_prefix(base).map_err(|_| {
+        i18n::t_with(Msg::SavesPathOutsideRoot, args![
+            "path" => path.display(),
+        ])
+    })?;
     let mut clean = PathBuf::new();
     for component in relative.components() {
         match component {
             Component::Normal(value) => clean.push(value),
             Component::CurDir => {}
-            _ => return Err("O save contém um caminho inválido.".to_string()),
+            _ => return Err(i18n::t(Msg::SavesPathInvalid, &[])),
         }
     }
     if clean.as_os_str().is_empty() {
-        return Err("Caminho de save vazio.".to_string());
+        return Err(i18n::t(Msg::SavesPathEmpty, &[]));
     }
     Ok(clean)
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = fs::File::open(path)
-        .map_err(|error| format!("Não foi possível abrir {}: {error}", path.display()))?;
+    let mut file = fs::File::open(path).map_err(|error| {
+        i18n::t_with(Msg::IoOpenFailed, args![
+            "path" => path.display(),
+            "error" => error,
+        ])
+    })?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("Falha ao ler {}: {error}", path.display()))?;
+        let read = file.read(&mut buffer).map_err(|error| {
+            i18n::t_with(Msg::IoReadError, args![
+                "path" => path.display(),
+                "error" => error,
+            ])
+        })?;
         if read == 0 {
             break;
         }
@@ -381,7 +400,7 @@ fn validate_version_id(value: &str) -> Result<(), String> {
             character.is_ascii_alphanumeric() || character == '-' || character == '_'
         })
     {
-        return Err("Identificador de versão inválido.".to_string());
+        return Err(i18n::t(Msg::SavesVersionIdInvalid, &[]));
     }
     Ok(())
 }
@@ -395,7 +414,7 @@ pub fn create_snapshot(
     source: &str,
 ) -> Result<SaveVersion, String> {
     if selected_ids.is_empty() {
-        return Err("Selecione pelo menos um local de save.".to_string());
+        return Err(i18n::t(Msg::SavesLocationNoneSelected, &[]));
     }
     let (locations, _, _, _) = discover_locations(app, config, game)?;
     let chosen: Vec<&SaveLocation> = locations
@@ -403,13 +422,13 @@ pub fn create_snapshot(
         .filter(|location| selected_ids.iter().any(|id| id == &location.id))
         .collect();
     if chosen.is_empty() {
-        return Err("Os locais selecionados não existem mais.".to_string());
+        return Err(i18n::t(Msg::SavesLocationsGone, &[]));
     }
     let id = new_version_id();
     let version_dir = versions_root(app)?.join(&id);
     let data_dir = version_dir.join("data");
     fs::create_dir_all(&data_dir)
-        .map_err(|error| format!("Não foi possível criar a versão: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::SavesSnapshotCreateFailed, &error))?;
     let location_labels: Vec<String> = chosen.iter().map(|item| item.label.clone()).collect();
     let mut entries = Vec::new();
     let mut total_bytes = 0u64;
@@ -430,21 +449,24 @@ pub fn create_snapshot(
             let relative = if base.is_file() {
                 base.file_name()
                     .map(PathBuf::from)
-                    .ok_or_else(|| "Arquivo de save sem nome.".to_string())?
+                    .ok_or_else(|| i18n::t(Msg::SaveFileUnnamed, &[]))?
             } else {
                 safe_relative(&file, &base)?
             };
             let destination = data_dir.join(&location.id).join(&relative);
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent).map_err(|error| {
-                    format!("Não foi possível criar {}: {error}", parent.display())
+                    i18n::t_with(Msg::PathsCreateDirFailed, args![
+                        "path" => parent.display(),
+                        "error" => error,
+                    ])
                 })?;
             }
             fs::copy(&file, &destination).map_err(|error| {
-                format!(
-                    "Não foi possível copiar {} para a versão: {error}",
-                    file.display()
-                )
+                i18n::t_with(Msg::SavesSnapshotCopyFailed, args![
+                    "path" => file.display(),
+                    "error" => error,
+                ])
             })?;
             let size = destination.metadata().map(|meta| meta.len()).unwrap_or(0);
             total_bytes += size;
@@ -459,7 +481,7 @@ pub fn create_snapshot(
     }
     if entries.is_empty() {
         let _ = fs::remove_dir_all(&version_dir);
-        return Err("Nenhum arquivo de save foi encontrado nos locais selecionados.".to_string());
+        return Err(i18n::t(Msg::SavesSnapshotNoFiles, &[]));
     }
     let version = SaveVersion {
         id: id.clone(),
@@ -481,9 +503,9 @@ pub fn create_snapshot(
         entries,
     };
     let contents = serde_json::to_string_pretty(&record)
-        .map_err(|error| format!("Não foi possível serializar o snapshot: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::SavesSnapshotSerializeFailed, &error))?;
     fs::write(version_dir.join("snapshot.json"), contents)
-        .map_err(|error| format!("Não foi possível gravar o snapshot: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::SavesSnapshotWriteFailed, &error))?;
     // Dados do launcher: sem eles o snapshot só serve no computador que o criou.
     let shortcut = crate::steam_shortcuts::shortcut_state_for(app, config, game);
     let manifest = launcher::from_game(game, shortcut.as_ref());
@@ -564,7 +586,7 @@ fn apply_launcher_data(
     if let Some(state) = &manifest.steam {
         match crate::steam_shortcuts::shortcut_state_for(app, config, game) {
             Some(current) if &current == state => {
-                notes.push("atalho da Steam já estava igual".to_string());
+                notes.push(i18n::t(Msg::SavesLauncherFixUnchanged, &[]));
             }
             _ => {
                 let target = game
@@ -592,14 +614,16 @@ fn apply_launcher_data(
                     ) {
                         Ok(true) => {
                             shortcut_restored = true;
-                            fixed.push(format!("atalho da Steam recriado ({})", state.app_name));
+                            fixed.push(i18n::t_with(Msg::SavesLauncherFixRecreated, args![
+                                "game" => state.app_name,
+                            ]));
                         }
                         Ok(false) => {}
-                        Err(error) => notes.push(format!("não foi possível recriar o atalho: {error}")),
+                        Err(error) => {
+                            notes.push(i18n::t_error(Msg::SavesLauncherFixFailed, &error))
+                        }
                     },
-                    None => notes.push(
-                        "executável do jogo não encontrado para recriar o atalho".to_string(),
-                    ),
+                    None => notes.push(i18n::t(Msg::SavesLauncherFixNoExecutable, &[])),
                 }
             }
         }
@@ -618,9 +642,9 @@ fn apply_launcher_data(
 fn load_snapshot(app: &AppHandle, version_id: &str) -> Result<SnapshotRecord, String> {
     validate_version_id(version_id)?;
     let path = versions_root(app)?.join(version_id).join("snapshot.json");
-    let contents =
-        fs::read_to_string(&path).map_err(|error| format!("Versão não encontrada: {error}"))?;
-    serde_json::from_str(&contents).map_err(|error| format!("Snapshot inválido: {error}"))
+    let contents = fs::read_to_string(&path)
+        .map_err(|error| i18n::t_error(Msg::SavesVersionReadFailed, &error))?;
+    serde_json::from_str(&contents).map_err(|error| i18n::t_error(Msg::SavesSnapshotInvalid, &error))
 }
 
 pub fn restore_snapshot(
@@ -632,7 +656,7 @@ pub fn restore_snapshot(
 ) -> Result<RestoreReport, String> {
     let record = load_snapshot(app, version_id)?;
     if record.version.game_id != game.id {
-        return Err("Esta versão pertence a outro jogo.".to_string());
+        return Err(i18n::t(Msg::SavesVersionOtherGame, &[]));
     }
     let (locations, _, _, _) = discover_locations(app, config, game)?;
     let chosen_entries: Vec<&SnapshotEntry> = record
@@ -643,7 +667,7 @@ pub fn restore_snapshot(
         })
         .collect();
     if chosen_entries.is_empty() {
-        return Err("A versão não contém arquivos para os locais escolhidos.".to_string());
+        return Err(i18n::t(Msg::SavesVersionNoFiles, &[]));
     }
     let mut backup_version = None;
     if config.saves.backup_before_restore {
@@ -673,16 +697,15 @@ pub fn restore_snapshot(
             .iter()
             .find(|item| item.id == entry.location_id)
             .ok_or_else(|| {
-                format!(
-                    "O local {} não existe mais neste computador.",
-                    entry.location_label
-                )
+                i18n::t_with(Msg::SavesLocationMissing, args![
+                    "location" => entry.location_label,
+                ])
             })?;
         let base = PathBuf::from(&location.path);
         let relative = PathBuf::from(entry.relative.replace('/', std::path::MAIN_SEPARATOR_STR));
         for component in relative.components() {
             if !matches!(component, Component::Normal(_)) {
-                return Err("O snapshot contém um caminho inseguro.".to_string());
+                return Err(i18n::t(Msg::SavesSnapshotUnsafePath, &[]));
             }
         }
         let destination = if base.is_file() {
@@ -691,21 +714,33 @@ pub fn restore_snapshot(
             base.join(&relative)
         };
         if !destination.starts_with(&base) {
-            return Err("O snapshot tentou escrever fora da pasta de saves.".to_string());
+            return Err(i18n::t(Msg::SavesSnapshotEscape, &[]));
         }
         let source = version_dir.join(&entry.location_id).join(&relative);
         if !source.is_file() {
-            return Err(format!("Arquivo ausente no snapshot: {}", entry.relative));
+            return Err(i18n::t_with(Msg::SavesSnapshotFileMissing, args![
+                "path" => entry.relative,
+            ]));
         }
         if sha256_file(&source)? != entry.sha256 {
-            return Err(format!("Hash inválido no snapshot: {}", entry.relative));
+            return Err(i18n::t_with(Msg::SavesSnapshotHashInvalid, args![
+                "path" => entry.relative,
+            ]));
         }
         if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("Não foi possível criar {}: {error}", parent.display()))?;
+            fs::create_dir_all(parent).map_err(|error| {
+                i18n::t_with(Msg::PathsCreateDirFailed, args![
+                    "path" => parent.display(),
+                    "error" => error,
+                ])
+            })?;
         }
-        fs::copy(&source, &destination)
-            .map_err(|error| format!("Falha ao restaurar {}: {error}", destination.display()))?;
+        fs::copy(&source, &destination).map_err(|error| {
+            i18n::t_with(Msg::SavesRestoreFailed, args![
+                "path" => destination.display(),
+                "error" => error,
+            ])
+        })?;
         files += 1;
         bytes += entry.size;
     }
@@ -742,13 +777,13 @@ pub fn delete_version(app: &AppHandle, version_id: &str) -> Result<(), String> {
     let before = index.versions.len();
     index.versions.retain(|version| version.id != version_id);
     if index.versions.len() == before {
-        return Err("Versão não encontrada.".to_string());
+        return Err(i18n::t(Msg::SavesVersionNotFound, &[]));
     }
     save_index(app, &index)?;
     let directory = versions_root(app)?.join(version_id);
     if directory.exists() {
         fs::remove_dir_all(&directory)
-            .map_err(|error| format!("Não foi possível apagar a versão: {error}"))?;
+            .map_err(|error| i18n::t_error(Msg::SavesVersionDeleteFailed, &error))?;
     }
     if let Some(game_id) = removing_game {
         if let Ok(config) = config::load(app) {
@@ -777,7 +812,7 @@ pub fn manifest_status(app: &AppHandle, config: &AppConfig) -> Result<ManifestSt
         });
     }
     let metadata = fs::metadata(&path)
-        .map_err(|error| format!("Não foi possível ler o manifesto: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ManifestReadFailed, &error))?;
     let updated = metadata
         .modified()
         .ok()
@@ -831,7 +866,7 @@ fn replace_manifest_file(temp: &Path, target: &Path) -> Result<(), String> {
     if target.exists() {
         let backup = target.with_extension("yaml.old");
         fs::rename(target, &backup)
-            .map_err(|error| format!("Não foi possível atualizar o manifesto: {error}"))?;
+            .map_err(|error| i18n::t_error(Msg::SavesManifestUpdateFailed, &error))?;
         match fs::rename(temp, target) {
             Ok(()) => {
                 fs::remove_file(&backup).ok();
@@ -839,12 +874,12 @@ fn replace_manifest_file(temp: &Path, target: &Path) -> Result<(), String> {
             }
             Err(error) => {
                 fs::rename(&backup, target).ok();
-                Err(format!("Não foi possível atualizar o manifesto: {error}"))
+                Err(i18n::t_error(Msg::SavesManifestUpdateFailed, &error))
             }
         }
     } else {
         fs::rename(temp, target)
-            .map_err(|error| format!("Não foi possível atualizar o manifesto: {error}"))
+            .map_err(|error| i18n::t_error(Msg::SavesManifestUpdateFailed, &error))
     }
 }
 
@@ -857,8 +892,12 @@ pub async fn download_manifest(
         _ => ludusavi::default_manifest_path(&crate::paths::cache_dir(app)?),
     };
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("Não foi possível criar {}: {error}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            i18n::t_with(Msg::PathsCreateDirFailed, args![
+                "path" => parent.display(),
+                "error" => error,
+            ])
+        })?;
     }
     log::info!("Baixando manifesto Ludusavi de {}", ludusavi::MANIFEST_URL);
     let response = reqwest::Client::new()
@@ -870,23 +909,23 @@ pub async fn download_manifest(
         )
         .send()
         .await
-        .map_err(|error| format!("Não foi possível baixar o manifesto: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::SavesManifestDownloadFailed, &error))?;
     if !response.status().is_success() {
-        return Err(format!("O servidor respondeu {}", response.status()));
+        return Err(format!("HTTP {}", response.status()));
     }
     let bytes = response
         .bytes()
         .await
-        .map_err(|error| format!("Falha ao ler o manifesto: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::SavesManifestReadError, &error))?;
     if bytes.len() < 1024 {
-        return Err("O manifesto baixado parece incompleto.".to_string());
+        return Err(i18n::t(Msg::SavesManifestIncomplete, &[]));
     }
     let text = std::str::from_utf8(&bytes)
-        .map_err(|error| format!("O manifesto não está em UTF-8: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::SavesManifestNotUtf8, &error))?;
     ludusavi::Manifest::parse(text)?;
     let temp = path.with_extension("yaml.tmp");
     fs::write(&temp, &bytes)
-        .map_err(|error| format!("Não foi possível gravar o manifesto: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ManifestWriteFailed, &error))?;
     replace_manifest_file(&temp, &path)?;
     manifest_status(app, config)
 }
@@ -899,7 +938,7 @@ pub fn add_custom_location(
 ) -> Result<AppConfig, String> {
     let candidate = Path::new(path);
     if !candidate.exists() {
-        return Err("Esta pasta ou arquivo de save não existe.".to_string());
+        return Err(i18n::t(Msg::SavesLocationMissingPath, &[]));
     }
     let mut config = config::load(app)?;
     let entry = config
@@ -911,7 +950,7 @@ pub fn add_custom_location(
         .iter()
         .any(|item| item.path.eq_ignore_ascii_case(path))
     {
-        return Err("Este local já está cadastrado.".to_string());
+        return Err(i18n::t(Msg::SavesLocationAlreadyAdded, &[]));
     }
     entry.push(crate::config::CustomSaveLocation {
         id: Uuid::new_v4().to_string(),

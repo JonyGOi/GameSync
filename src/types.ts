@@ -137,6 +137,8 @@ export interface AppConfig {
   cloud: CloudConfig;
   archive: ArchiveConfig;
   onboardingCompleted: boolean;
+  /** Idioma escolhido ("pt-BR", "en" ou "es"); `null` = o do sistema. */
+  language?: string | null;
   updatedAt?: string | null;
 }
 
@@ -366,7 +368,8 @@ export function defaultConfig(): AppConfig {
       configSync: false
     },
     archive: { backupDirectory: null },
-    onboardingCompleted: false
+    onboardingCompleted: false,
+    language: null
   };
 }
 

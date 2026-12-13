@@ -23,6 +23,7 @@ import { launcherInfo } from "../types";
 import { artworkUrl } from "../lib/api";
 import { CoverArt } from "./CoverArt";
 import { lockPageScroll } from "../lib/scrollLock";
+import { useI18n } from "../lib/i18n";
 
 interface GameDetailsProps {
   game: Game | null;
@@ -52,6 +53,7 @@ export function GameDetails({
   onHideGame,
   onManageSaves
 }: GameDetailsProps) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -96,26 +98,26 @@ export function GameDetails({
         aria-labelledby="game-dialog-title"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <button type="button" className="dialog-close" onClick={onClose} aria-label="Fechar">
+        <button type="button" className="dialog-close" onClick={onClose} aria-label={t("gameDetails.close")}>
           <X size={19} />
         </button>
 
         <div className="game-dialog__cover-column">
           <CoverArt game={game} className="details-cover" eager />
           <div className="details-cover-meta">
-            <span className="meta-label">Fonte</span>
+            <span className="meta-label">{t("gameDetails.source")}</span>
             <span className="launcher-inline" style={{ color: launcher.color }}>
               <span className="launcher-dot" style={{ background: launcher.color }} />
               {game.launcherLabel}
             </span>
           </div>
           {hasCustomArtwork && (
-            <span className="artwork-owned-badge"><Sparkles size={13} /> Arte GameSync</span>
+            <span className="artwork-owned-badge"><Sparkles size={13} /> {t("gameDetails.customArtwork")}</span>
           )}
         </div>
 
         <div className="game-dialog__content">
-          <div className="eyebrow">Detalhes do jogo</div>
+          <div className="eyebrow">{t("gameDetails.eyebrow")}</div>
           <h2 id="game-dialog-title">{game.name}</h2>
 
           <div className="detail-pills">
@@ -123,21 +125,21 @@ export function GameDetails({
               {launcher.label}
             </span>
             {game.steamAppId && (
-              <span className="detail-pill">App Steam {game.steamAppId}</span>
+              <span className="detail-pill">{t("gameDetails.pills.steamApp", { id: game.steamAppId })}</span>
             )}
             {game.sgdbGameId && <span className="detail-pill">SGDB {game.sgdbGameId}</span>}
-            {steamOwned && <span className="detail-pill detail-pill--accent">Atalho na Steam</span>}
-            {game.manual && <span className="detail-pill detail-pill--accent">Pasta manual</span>}
+            {steamOwned && <span className="detail-pill detail-pill--accent">{t("gameDetails.pills.steamShortcut")}</span>}
+            {game.manual && <span className="detail-pill detail-pill--accent">{t("gameDetails.pills.manualFolder")}</span>}
           </div>
 
           <div className="detail-section">
             <div className="detail-section__title">
               <Folder size={15} />
-              Instalação
+              {t("gameDetails.installation")}
             </div>
             <div className="path-box">
               <code>{game.installPath}</code>
-              <button type="button" onClick={copyPath} aria-label="Copiar caminho">
+              <button type="button" onClick={copyPath} aria-label={t("gameDetails.copyPath")}>
                 {copied ? <Check size={16} /> : <Clipboard size={16} />}
               </button>
             </div>
@@ -147,31 +149,31 @@ export function GameDetails({
             <div className="mini-detail">
               <span className="mini-detail__icon"><Gamepad2 size={16} /></span>
               <div>
-                <span>Launcher</span>
+                <span>{t("gameDetails.labels.launcher")}</span>
                 <strong>{game.launcherLabel}</strong>
               </div>
             </div>
             <div className="mini-detail">
               <span className="mini-detail__icon"><Cpu size={16} /></span>
               <div>
-                <span>Executável</span>
+                <span>{t("gameDetails.labels.executable")}</span>
                 <strong title={game.executable ?? undefined}>
-                  {game.executable ? game.executable.split(/[\\/]/).pop() : "Detectado na varredura"}
+                  {game.executable ? game.executable.split(/[\\/]/).pop() : t("gameDetails.detectedInScan")}
                 </strong>
               </div>
             </div>
             <div className="mini-detail">
               <span className="mini-detail__icon"><ImageIcon size={16} /></span>
               <div>
-                <span>Arte</span>
-                <strong>{hasCustomArtwork ? "SteamGridDB + GameSync" : game.coverUrl ? "Steam CDN" : "Automática"}</strong>
+                <span>{t("gameDetails.labels.artwork")}</span>
+                <strong>{hasCustomArtwork ? t("gameDetails.artworkCustom") : game.coverUrl ? "Steam CDN" : t("gameDetails.artworkAuto")}</strong>
               </div>
             </div>
             <div className="mini-detail">
               <span className="mini-detail__icon"><Info size={16} /></span>
               <div>
-                <span>ID externo</span>
-                <strong>{game.externalId ?? "Não informado"}</strong>
+                <span>{t("gameDetails.labels.externalId")}</span>
+                <strong>{game.externalId ?? t("gameDetails.notInformed")}</strong>
               </div>
             </div>
           </div>
@@ -179,13 +181,13 @@ export function GameDetails({
           {(game.localHero || game.localLogo || game.localIcon) && (
             <div className="artwork-strip">
               {game.localHero && (
-                <figure><img src={artworkUrl(game.localHero) ?? ""} alt="" /><figcaption>Hero</figcaption></figure>
+                <figure><img src={artworkUrl(game.localHero) ?? ""} alt="" /><figcaption>{t("gameDetails.hero")}</figcaption></figure>
               )}
               {game.localLogo && (
-                <figure className="artwork-strip__contain"><img src={artworkUrl(game.localLogo) ?? ""} alt="" /><figcaption>Logo</figcaption></figure>
+                <figure className="artwork-strip__contain"><img src={artworkUrl(game.localLogo) ?? ""} alt="" /><figcaption>{t("gameDetails.logo")}</figcaption></figure>
               )}
               {game.localIcon && (
-                <figure className="artwork-strip__contain"><img src={artworkUrl(game.localIcon) ?? ""} alt="" /><figcaption>Ícone</figcaption></figure>
+                <figure className="artwork-strip__contain"><img src={artworkUrl(game.localIcon) ?? ""} alt="" /><figcaption>{t("gameDetails.icon")}</figcaption></figure>
               )}
             </div>
           )}
@@ -193,20 +195,20 @@ export function GameDetails({
           <div className="detail-actions">
             <button type="button" className="button button--primary" onClick={() => onPickArtwork(game)}>
               <Sparkles size={16} />
-              Buscar artes
+              {t("gameDetails.pickArtwork")}
             </button>
             <button type="button" className="button button--secondary" onClick={() => onDownloadArtwork(game)}>
               <Download size={16} />
-              Baixar arte automática
+              {t("gameDetails.downloadArtwork")}
             </button>
             <button type="button" className="button button--secondary" onClick={() => onManageSaves(game)}>
               <HardDrive size={16} />
-              Saves
+              {t("gameDetails.saves")}
             </button>
             {game.launcher === "steam" ? (
               <button type="button" className="button button--secondary" disabled>
                 <MonitorUp size={16} />
-                Já está na Steam
+                {t("gameDetails.alreadyOnSteam")}
               </button>
             ) : steamOwned ? (
               <button
@@ -217,7 +219,7 @@ export function GameDetails({
                 aria-busy={steamBusy === "remove"}
               >
                 {steamBusy === "remove" ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}
-                {steamBusy === "remove" ? "Removendo..." : "Remover atalho"}
+                {steamBusy === "remove" ? t("gameDetails.removing") : t("gameDetails.removeShortcut")}
               </button>
             ) : (
               <button
@@ -228,24 +230,24 @@ export function GameDetails({
                 aria-busy={steamBusy === "add"}
               >
                 {steamBusy === "add" ? <LoaderCircle size={16} className="spin" /> : <MonitorUp size={16} />}
-                {steamBusy === "add" ? "Adicionando..." : "Adicionar à Steam"}
+                {steamBusy === "add" ? t("gameDetails.adding") : t("gameDetails.addToSteam")}
               </button>
             )}
             {hasCustomArtwork && (
               <button type="button" className="button button--ghost" onClick={() => onClearArtwork(game)}>
                 <RotateCcw size={15} />
-                Restaurar arte
+                {t("gameDetails.restoreArtwork")}
               </button>
             )}
             <button type="button" className="button button--ghost" onClick={() => onHideGame(game)}>
               <EyeOff size={15} />
-              Ocultar da biblioteca
+              {t("gameDetails.hide")}
             </button>
           </div>
 
           <p className="detail-footnote">
             <Layers3 size={13} />
-            A busca usa o nome do jogo, a pasta e o executável. As artes são copiadas para a grade da Steam junto com o atalho.
+            {t("gameDetails.footnote")}
           </p>
         </div>
       </section>

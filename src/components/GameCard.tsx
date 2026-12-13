@@ -4,6 +4,7 @@ import type { Game } from "../types";
 import { launcherInfo } from "../types";
 import { folderName } from "../lib/format";
 import { CoverArt } from "./CoverArt";
+import { useI18n } from "../lib/i18n";
 
 interface GameCardProps {
   game: Game;
@@ -22,6 +23,7 @@ export function GameCard({
   onOpen,
   onToggleSelect
 }: GameCardProps) {
+  const { t } = useI18n();
   const launcher = launcherInfo(game.launcher);
 
   return (
@@ -32,7 +34,7 @@ export function GameCard({
       <button
         type="button"
         className={`game-card__select ${selected ? "is-on" : ""}`}
-        aria-label={selected ? `Desmarcar ${game.name}` : `Selecionar ${game.name}`}
+        aria-label={selected ? t("gameCard.deselectAriaLabel", { name: game.name }) : t("gameCard.selectAriaLabel", { name: game.name })}
         aria-pressed={selected}
         onClick={() => onToggleSelect(game)}
       >
@@ -42,7 +44,7 @@ export function GameCard({
         type="button"
         className="game-card__hitbox"
         onClick={() => (selectionMode ? onToggleSelect(game) : onOpen(game))}
-        aria-label={`Abrir detalhes de ${game.name}`}
+        aria-label={t("gameCard.openAriaLabel", { name: game.name })}
       >
         <div className="game-cover-wrap">
           <CoverArt game={game} />
@@ -54,7 +56,7 @@ export function GameCard({
             {game.launcherLabel}
           </span>
           {game.manual && (
-            <span className="manual-badge" title="Adicionado por pasta manual">
+            <span className="manual-badge" title={t("gameCard.manualBadge")}>
               <FolderInput size={13} />
             </span>
           )}

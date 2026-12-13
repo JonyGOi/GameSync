@@ -11,7 +11,9 @@ use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::args;
 use crate::games::Game;
+use crate::i18n::{self, Msg};
 use crate::saves::{self, SaveLocation};
 
 pub const MAX_ARCHIVE_FILES: usize = 100_000;
@@ -153,22 +155,22 @@ pub fn entry_key(game_id: &str, location_id: &str) -> String {
 
 fn safe_relative(value: &str) -> Result<PathBuf, String> {
     if value.trim().is_empty() {
-        return Err("O backup contém um caminho vazio.".to_string());
+        return Err(i18n::t(Msg::ArchivePathEmpty, &[]));
     }
     let path = Path::new(value);
     if path.is_absolute() {
-        return Err("O backup contém um caminho absoluto inseguro.".to_string());
+        return Err(i18n::t(Msg::ArchivePathAbsolute, &[]));
     }
     let mut result = PathBuf::new();
     for component in path.components() {
         match component {
             Component::Normal(part) if !part.is_empty() => result.push(part),
             Component::CurDir => {}
-            _ => return Err("O backup contém um caminho com travessia (..).".to_string()),
+            _ => return Err(i18n::t(Msg::ArchivePathTraversal, &[])),
         }
     }
     if result.as_os_str().is_empty() {
-        return Err("O backup contém um caminho vazio.".to_string());
+        return Err(i18n::t(Msg::ArchivePathEmpty, &[]));
     }
     Ok(result)
 }
@@ -178,11 +180,11 @@ fn relative_to(file: &Path, base: &Path) -> Result<PathBuf, String> {
         return file
             .file_name()
             .map(PathBuf::from)
-            .ok_or_else(|| "Arquivo de save sem nome.".to_string());
+            .ok_or_else(|| i18n::t(Msg::SaveFileUnnamed, &[]));
     }
     file.strip_prefix(base)
         .map(PathBuf::from)
-        .map_err(|_| "O arquivo de save está fora da pasta esperada.".to_string())
+        .map_err(|_| i18n::t(Msg::ArchiveSaveOutsideFolder, &[]))
 }
 
 fn collect_files(base: &Path) -> Vec<PathBuf> {
@@ -219,18 +221,18 @@ fn hash_reader(
     loop {
         let read = reader
             .read(&mut buffer)
-            .map_err(|error| format!("Falha ao ler o arquivo: {error}"))?;
+            .map_err(|error| i18n::t_error(Msg::ArchiveFileReadFailed, &error))?;
         if read == 0 {
             break;
         }
         total += read as u64;
         if total > limit {
-            return Err("O arquivo excede o limite de segurança de 4 GB.".to_string());
+            return Err(i18n::t(Msg::ArchiveFileLimit, &[]));
         }
         hasher.update(&buffer[..read]);
         writer
             .write_all(&buffer[..read])
-            .map_err(|error| format!("Falha ao gravar o backup: {error}"))?;
+            .map_err(|error| i18n::t_error(Msg::ArchiveWriteFailed, &error))?;
     }
     Ok((total, hex::encode(hasher.finalize())))
 }
@@ -241,11 +243,15 @@ pub fn export_archive_to(
     password: Option<&str>,
 ) -> Result<ArchiveExportReport, String> {
     if sources.is_empty() {
-        return Err("Nenhum jogo com saves para exportar.".to_string());
+        return Err(i18n::t(Msg::ArchiveExportNoGames, &[]));
     }
     if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("Não foi possível criar {}: {error}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            i18n::t_with(Msg::PathsCreateDirFailed, args![
+                "path" => parent.display(),
+                "error" => error,
+            ])
+        })?;
     }
     let temporary = destination.with_extension(format!("zip.tmp-{}", Uuid::new_v4()));
     let result = write_archive(&temporary, sources, password);
@@ -255,7 +261,7 @@ pub fn export_archive_to(
                 let _ = fs::remove_file(destination);
             }
             fs::rename(&temporary, destination)
-                .map_err(|error| format!("Não foi possível finalizar o ZIP: {error}"))?;
+                .map_err(|error| i18n::t_error(Msg::ArchiveZipFinishFailed, &error))?;
             report.path = destination.display().to_string();
             Ok(report)
         }
@@ -273,7 +279,7 @@ fn write_archive(
     password: Option<&str>,
 ) -> Result<ArchiveExportReport, String> {
     let file = File::create(destination)
-        .map_err(|error| format!("Não foi possível criar o ZIP: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArchiveZipCreateFailed, &error))?;
     let mut zip = ZipWriter::new(file);
     let options = file_options(password);
     let mut games = Vec::new();
@@ -295,7 +301,7 @@ fn write_archive(
             let mut archive_files = Vec::new();
             for file_path in files {
                 if total_files >= MAX_ARCHIVE_FILES {
-                    return Err("O backup excede o limite de 100.000 arquivos.".to_string());
+                    return Err(i18n::t(Msg::ArchiveFilesLimit, &[]));
                 }
                 let relative = relative_to(&file_path, &location.path)?;
                 let relative_text = relative.to_string_lossy().replace('\\', "/");
@@ -310,24 +316,32 @@ fn write_archive(
                     continue;
                 }
                 let metadata = fs::metadata(&file_path).map_err(|error| {
-                    format!("Não foi possível ler {}: {error}", file_path.display())
+                    i18n::t_with(Msg::IoReadFailed, args![
+                        "path" => file_path.display(),
+                        "error" => error,
+                    ])
                 })?;
                 if metadata.len() > MAX_FILE_BYTES {
-                    return Err(format!(
-                        "O arquivo {} excede o limite de 4 GB.",
-                        file_path.display()
-                    ));
+                    return Err(i18n::t_with(Msg::ArchiveFileTooBig, args![
+                        "path" => file_path.display(),
+                    ]));
                 }
                 zip.start_file(&archive_path, options).map_err(|error| {
-                    format!("Não foi possível adicionar {}: {error}", archive_path)
+                    i18n::t_with(Msg::ArchiveZipAddFailed, args![
+                        "entry" => archive_path,
+                        "error" => error,
+                    ])
                 })?;
                 let mut input = File::open(&file_path).map_err(|error| {
-                    format!("Não foi possível abrir {}: {error}", file_path.display())
+                    i18n::t_with(Msg::IoOpenFailed, args![
+                        "path" => file_path.display(),
+                        "error" => error,
+                    ])
                 })?;
                 let (size, sha256) = hash_reader(&mut input, &mut zip, MAX_FILE_BYTES)?;
                 total_bytes = total_bytes.saturating_add(size);
                 if total_bytes > MAX_ARCHIVE_BYTES {
-                    return Err("O backup excede o limite de 16 GB.".to_string());
+                    return Err(i18n::t(Msg::ArchiveTotalLimit, &[]));
                 }
                 total_files += 1;
                 archive_files.push(ArchiveFile {
@@ -361,7 +375,7 @@ fn write_archive(
     }
 
     if games.is_empty() {
-        return Err("Nenhum arquivo de save foi encontrado nos jogos selecionados.".to_string());
+        return Err(i18n::t(Msg::ArchiveExportNoFiles, &[]));
     }
 
     let manifest = ArchiveManifest {
@@ -373,13 +387,13 @@ fn write_archive(
         games,
     };
     let contents = serde_json::to_vec_pretty(&manifest)
-        .map_err(|error| format!("Não foi possível gerar o manifesto: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArchiveManifestCreateFailed, &error))?;
     zip.start_file(MANIFEST_NAME, options)
-        .map_err(|error| format!("Não foi possível gravar o manifesto: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ManifestWriteFailed, &error))?;
     zip.write_all(&contents)
-        .map_err(|error| format!("Não foi possível gravar o manifesto: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ManifestWriteFailed, &error))?;
     zip.finish()
-        .map_err(|error| format!("Não foi possível finalizar o ZIP: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArchiveZipFinishFailed, &error))?;
 
     Ok(ArchiveExportReport {
         path: destination.display().to_string(),
@@ -393,20 +407,16 @@ fn write_archive(
 
 fn zip_error(error: zip::result::ZipError) -> String {
     match error {
-        zip::result::ZipError::InvalidPassword => {
-            "Senha incorreta ou ausente para este backup.".to_string()
-        }
+        zip::result::ZipError::InvalidPassword => i18n::t(Msg::ArchivePasswordIncorrect, &[]),
         zip::result::ZipError::UnsupportedArchive(message) => {
             if message.contains("Password") {
-                "Este backup está protegido por senha.".to_string()
+                i18n::t(Msg::ArchivePasswordRequired, &[])
             } else {
-                format!("Formato de ZIP não suportado: {message}")
+                i18n::t(Msg::ArchiveZipUnsupported, &[("message", &message)])
             }
         }
-        zip::result::ZipError::FileNotFound => {
-            "O backup não contém um manifest.json válido.".to_string()
-        }
-        other => format!("Backup inválido ou corrompido: {other}"),
+        zip::result::ZipError::FileNotFound => i18n::t(Msg::ArchiveManifestMissing, &[]),
+        other => i18n::t_error(Msg::ArchiveZipCorrupted, &other),
     }
 }
 
@@ -414,31 +424,35 @@ pub fn read_archive_manifest(
     path: &Path,
     password: Option<&str>,
 ) -> Result<ArchiveManifest, String> {
-    let file = File::open(path)
-        .map_err(|error| format!("Não foi possível abrir {}: {error}", path.display()))?;
+    let file = File::open(path).map_err(|error| {
+        i18n::t_with(Msg::IoOpenFailed, args![
+            "path" => path.display(),
+            "error" => error,
+        ])
+    })?;
     let mut archive = ZipArchive::new(file).map_err(zip_error)?;
     let password = password.unwrap_or("");
     let mut entry = archive
         .by_name_decrypt(MANIFEST_NAME, password.as_bytes())
         .map_err(zip_error)?;
     if entry.size() > 16 * 1024 * 1024 {
-        return Err("O manifest.json do backup é grande demais.".to_string());
+        return Err(i18n::t(Msg::ArchiveManifestTooLarge, &[]));
     }
     let mut contents = Vec::new();
     (&mut entry)
         .take(16 * 1024 * 1024 + 1)
         .read_to_end(&mut contents)
-        .map_err(|error| format!("Não foi possível ler o manifesto: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ManifestReadFailed, &error))?;
     if contents.len() > 16 * 1024 * 1024 {
-        return Err("O manifest.json do backup é grande demais.".to_string());
+        return Err(i18n::t(Msg::ArchiveManifestTooLarge, &[]));
     }
     let manifest: ArchiveManifest = serde_json::from_slice(&contents)
-        .map_err(|error| format!("Manifesto do backup inválido: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArchiveImportManifestInvalid, &error))?;
     if manifest.format != FORMAT {
-        return Err("Este arquivo não é um backup do GameSync.".to_string());
+        return Err(i18n::t(Msg::ArchiveFormatUnknown, &[]));
     }
     if manifest.version > 1 {
-        return Err("Este backup foi criado por uma versão mais nova do GameSync.".to_string());
+        return Err(i18n::t(Msg::ArchiveVersionTooNew, &[]));
     }
     Ok(manifest)
 }
@@ -528,7 +542,7 @@ pub fn import_archive(
     staging_root: &Path,
 ) -> Result<ImportStats, String> {
     if selected.is_empty() {
-        return Err("Selecione pelo menos um local para restaurar.".to_string());
+        return Err(i18n::t(Msg::ArchiveSelectNone, &[]));
     }
     let mut file_count = 0usize;
     let mut total_bytes = 0u64;
@@ -544,19 +558,23 @@ pub fn import_archive(
         }
     }
     if file_count > MAX_ARCHIVE_FILES {
-        return Err("O backup excede o limite de 100.000 arquivos.".to_string());
+        return Err(i18n::t(Msg::ArchiveFilesLimit, &[]));
     }
     if total_bytes > MAX_ARCHIVE_BYTES {
-        return Err("O backup excede o limite de segurança de 16 GB.".to_string());
+        return Err(i18n::t(Msg::ArchiveTotalSafetyLimit, &[]));
     }
     if staging_root.exists() {
         let _ = fs::remove_dir_all(staging_root);
     }
     fs::create_dir_all(staging_root)
-        .map_err(|error| format!("Não foi possível preparar a restauração: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::ArchiveRestorePrepareFailed, &error))?;
 
-    let file = File::open(archive_path)
-        .map_err(|error| format!("Não foi possível abrir {}: {error}", archive_path.display()))?;
+    let file = File::open(archive_path).map_err(|error| {
+        i18n::t_with(Msg::IoOpenFailed, args![
+            "path" => archive_path.display(),
+            "error" => error,
+        ])
+    })?;
     let mut archive = ZipArchive::new(file).map_err(zip_error)?;
     let password = password.unwrap_or("");
     let mut stats = ImportStats::default();
@@ -570,76 +588,94 @@ pub fn import_archive(
                 continue;
             }
             let target = targets.get(&key).cloned().ok_or_else(|| {
-                format!(
-                    "O jogo {} não está instalado ou o local não foi encontrado.",
-                    game.name
-                )
+                i18n::t_with(Msg::ArchiveRestoreGameMissing, args![
+                    "game" => game.name,
+                ])
             })?;
             extraction_index += 1;
             let staging = staging_root.join(format!("loc-{extraction_index}"));
             fs::create_dir_all(&staging).map_err(|error| {
-                format!("Não foi possível preparar {}: {error}", staging.display())
+                i18n::t_with(Msg::ArchiveStagingPrepareFailed, args![
+                    "path" => staging.display(),
+                    "error" => error,
+                ])
             })?;
             for archived in &location.files {
                 if archived.size > MAX_FILE_BYTES {
-                    return Err("Um arquivo do backup excede o limite de 4 GB.".to_string());
+                    return Err(i18n::t(Msg::ArchiveEntryLimit, &[]));
                 }
                 let relative = safe_relative(&archived.relative)?;
                 let destination = staging.join(&relative);
                 if let Some(parent) = destination.parent() {
                     fs::create_dir_all(parent).map_err(|error| {
-                        format!("Não foi possível criar {}: {error}", parent.display())
+                        i18n::t_with(Msg::PathsCreateDirFailed, args![
+                            "path" => parent.display(),
+                            "error" => error,
+                        ])
                     })?;
                 }
                 let mut entry = archive
                     .by_name_decrypt(&archived.archive_path, password.as_bytes())
                     .map_err(|error| {
-                        format!(
-                            "Arquivo {} ausente ou corrompido: {}",
-                            archived.relative,
-                            zip_error(error)
-                        )
+                        i18n::t_with(Msg::ArchiveEntryCorrupted, args![
+                            "path" => archived.relative,
+                            "error" => zip_error(error),
+                        ])
                     })?;
                 if entry.size() != archived.size {
-                    return Err(format!("Tamanho inesperado em {}.", archived.relative));
+                    return Err(i18n::t_with(Msg::ArchiveEntrySizeMismatch, args![
+                        "path" => archived.relative,
+                    ]));
                 }
                 let mut output = File::create(&destination).map_err(|error| {
-                    format!("Não foi possível gravar {}: {error}", destination.display())
+                    i18n::t_with(Msg::IoWriteFailed, args![
+                        "path" => destination.display(),
+                        "error" => error,
+                    ])
                 })?;
                 let mut hasher = Sha256::new();
                 let mut written = 0u64;
                 let mut buffer = vec![0u8; 128 * 1024];
                 loop {
                     let read = entry.read(&mut buffer).map_err(|error| {
-                        format!("Falha ao extrair {}: {error}", archived.relative)
+                        i18n::t_with(Msg::ArchiveExtractFailed, args![
+                            "path" => archived.relative,
+                            "error" => error,
+                        ])
                     })?;
                     if read == 0 {
                         break;
                     }
                     written += read as u64;
                     if written > archived.size {
-                        return Err(format!(
-                            "Arquivo {} maior que o declarado.",
-                            archived.relative
-                        ));
+                        return Err(i18n::t_with(Msg::ArchiveEntryTooBig, args![
+                            "path" => archived.relative,
+                        ]));
                     }
                     hasher.update(&buffer[..read]);
                     output.write_all(&buffer[..read]).map_err(|error| {
-                        format!("Falha ao gravar {}: {error}", destination.display())
+                        i18n::t_with(Msg::IoWriteFailed, args![
+                            "path" => destination.display(),
+                            "error" => error,
+                        ])
                     })?;
                 }
                 output.flush().map_err(|error| {
-                    format!("Falha ao gravar {}: {error}", destination.display())
+                    i18n::t_with(Msg::IoWriteFailed, args![
+                        "path" => destination.display(),
+                        "error" => error,
+                    ])
                 })?;
                 if written != archived.size {
-                    return Err(format!("Arquivo {} truncado no backup.", archived.relative));
+                    return Err(i18n::t_with(Msg::ArchiveEntryTruncated, args![
+                        "path" => archived.relative,
+                    ]));
                 }
                 let digest = hex::encode(hasher.finalize());
                 if !digest.eq_ignore_ascii_case(&archived.sha256) {
-                    return Err(format!(
-                        "Falha de integridade (SHA-256) em {}.",
-                        archived.relative
-                    ));
+                    return Err(i18n::t_with(Msg::ArchiveIntegrityFailed, args![
+                        "path" => archived.relative,
+                    ]));
                 }
             }
             apply_staged(location, &staging, &target)?;
@@ -664,18 +700,30 @@ fn apply_staged(location: &ArchiveLocation, staging: &Path, target: &Path) -> Re
             .files
             .first()
             .map(|file| file.relative.as_str())
-            .ok_or_else(|| "Local de arquivo sem conteúdo.".to_string())?;
+            .ok_or_else(|| i18n::t(Msg::ArchiveLocationEmpty, &[]))?;
         let source = staging.join(safe_relative(relative)?);
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("Não foi possível criar {}: {error}", parent.display()))?;
+            fs::create_dir_all(parent).map_err(|error| {
+                i18n::t_with(Msg::PathsCreateDirFailed, args![
+                    "path" => parent.display(),
+                    "error" => error,
+                ])
+            })?;
         }
-        fs::copy(&source, target)
-            .map_err(|error| format!("Não foi possível restaurar {}: {error}", target.display()))?;
+        fs::copy(&source, target).map_err(|error| {
+            i18n::t_with(Msg::ArchiveRestoreFailed, args![
+                "path" => target.display(),
+                "error" => error,
+            ])
+        })?;
         return Ok(());
     }
-    fs::create_dir_all(target)
-        .map_err(|error| format!("Não foi possível criar {}: {error}", target.display()))?;
+    fs::create_dir_all(target).map_err(|error| {
+        i18n::t_with(Msg::PathsCreateDirFailed, args![
+            "path" => target.display(),
+            "error" => error,
+        ])
+    })?;
     for entry in WalkDir::new(staging)
         .follow_links(false)
         .into_iter()
@@ -685,17 +733,21 @@ fn apply_staged(location: &ArchiveLocation, staging: &Path, target: &Path) -> Re
         let relative = entry
             .path()
             .strip_prefix(staging)
-            .map_err(|_| "Caminho de extração inválido.".to_string())?;
+            .map_err(|_| i18n::t(Msg::ArchiveExtractPathInvalid, &[]))?;
         let destination = target.join(relative);
         if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("Não foi possível criar {}: {error}", parent.display()))?;
+            fs::create_dir_all(parent).map_err(|error| {
+                i18n::t_with(Msg::PathsCreateDirFailed, args![
+                    "path" => parent.display(),
+                    "error" => error,
+                ])
+            })?;
         }
         fs::copy(entry.path(), &destination).map_err(|error| {
-            format!(
-                "Não foi possível restaurar {}: {error}",
-                destination.display()
-            )
+            i18n::t_with(Msg::ArchiveRestoreFailed, args![
+                "path" => destination.display(),
+                "error" => error,
+            ])
         })?;
     }
     Ok(())
@@ -766,7 +818,9 @@ mod tests {
         let archive = temp.path().join("secret.zip");
         export_archive_to(&archive, &[source], Some("senha-forte")).unwrap();
         let error = read_archive_manifest(&archive, Some("senha-errada")).unwrap_err();
-        assert!(error.to_lowercase().contains("senha"), "{error}");
+        // A mensagem vem do catÃ¡logo (o texto muda com o idioma escolhido).
+        let expected = i18n::t(Msg::ArchivePasswordIncorrect, &[]);
+        assert_eq!(error, expected, "{error}");
         assert!(read_archive_manifest(&archive, Some("senha-forte")).is_ok());
     }
 
@@ -798,7 +852,11 @@ mod tests {
             &temp.path().join("staging"),
         )
         .unwrap_err();
-        assert!(error.contains("SHA-256"), "{error}");
+        let expected = i18n::t_with(
+            Msg::ArchiveIntegrityFailed,
+            args!["path" => manifest.games[0].locations[0].files[0].relative],
+        );
+        assert_eq!(error, expected, "{error}");
     }
 
     #[test]

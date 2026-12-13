@@ -12,6 +12,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::args;
+use crate::i18n::{self, Msg};
+
 use crate::games::{Game, Launcher};
 
 pub const MANIFEST_FILE: &str = "launcher.json";
@@ -103,9 +106,9 @@ pub fn from_game(game: &Game, shortcut: Option<&SteamShortcutState>) -> Launcher
 
 pub fn write(version_dir: &Path, manifest: &LauncherManifest) -> Result<(), String> {
     let contents = serde_json::to_string_pretty(manifest)
-        .map_err(|error| format!("Não foi possível serializar os dados do launcher: {error}"))?;
+        .map_err(|error| i18n::t_error(Msg::LauncherSerializeFailed, &error))?;
     fs::write(version_dir.join(MANIFEST_FILE), contents)
-        .map_err(|error| format!("Não foi possível gravar os dados do launcher: {error}"))
+        .map_err(|error| i18n::t_error(Msg::LauncherWriteFailed, &error))
 }
 
 /// Lê o manifesto da versão. Versões antigas não têm o arquivo: devolve `None`.
@@ -138,11 +141,10 @@ pub fn differences(manifest: &LauncherManifest, game: &Game) -> Vec<String> {
         ));
     }
     if manifest.steam_app_id.is_some() && manifest.steam_app_id != game.steam_app_id {
-        changes.push(format!(
-            "AppID da Steam: {} -> {}",
-            manifest.steam_app_id.map(|id| id.to_string()).unwrap_or_else(|| "nenhum".to_string()),
-            game.steam_app_id.map(|id| id.to_string()).unwrap_or_else(|| "nenhum".to_string())
-        ));
+        changes.push(i18n::t_with(Msg::LauncherSteamAppIdChange, args![
+            "from" => manifest.steam_app_id.map(|id| id.to_string()).unwrap_or_else(|| "nenhum".to_string()),
+            "to" => game.steam_app_id.map(|id| id.to_string()).unwrap_or_else(|| "nenhum".to_string()),
+        ]));
     }
     changes
 }
@@ -201,7 +203,12 @@ mod tests {
         let mut manifest = from_game(&game(), None);
         manifest.steam_app_id = Some(1234);
         let changes = differences(&manifest, &game());
-        assert!(changes.iter().any(|item| item.contains("AppID da Steam")));
+        // A mudança de AppID vem do catálogo (o texto muda com o idioma).
+        let expected = i18n::t_with(
+            Msg::LauncherSteamAppIdChange,
+            args!["from" => "1234", "to" => "nenhum"],
+        );
+        assert!(changes.contains(&expected), "{changes:?}");
     }
 
     #[test]
