@@ -1776,6 +1776,14 @@ select:focus-visible,
 .steam-shortcut-list code { color: #4f5966; font-family: var(--font-mono); font-size: 8px; }
 .steam-note { display: flex; align-items: center; gap: 7px; max-width: 1050px; margin-top: 17px; color: var(--muted-2); font-size: 9.5px; }
 
+/* Aviso de reiniciar a Steam: fica sempre visível, com o botão ao lado. */
+.steam-restart { display: flex; align-items: center; gap: 13px; max-width: 1050px; margin-top: 17px; padding: 13px 15px; border: 1px solid rgba(246, 190, 96, 0.26); border-radius: 11px; background: rgba(246, 190, 96, 0.06); }
+.steam-restart__icon { display: grid; place-items: center; flex-shrink: 0; width: 34px; height: 34px; border-radius: 9px; background: rgba(246, 190, 96, 0.12); color: #f6be60; }
+.steam-restart__text { flex: 1; min-width: 0; }
+.steam-restart__text h2 { margin: 0; font-size: 12px; }
+.steam-restart__text p { margin: 3px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.steam-restart .button { flex-shrink: 0; }
+
 @media (max-width: 1240px) {
   .artwork-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .artwork-grid--icon { grid-template-columns: repeat(4, minmax(0, 1fr)); }

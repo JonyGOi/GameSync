@@ -121,6 +121,7 @@ pub fn run() {
             commands::add_games_to_steam,
             commands::remove_games_from_steam,
             commands::remove_owned_steam_shortcuts,
+            commands::restart_steam,
             commands::save_metadata_settings,
             commands::save_steam_settings,
             commands::save_locations,

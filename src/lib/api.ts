@@ -612,6 +612,22 @@ export async function removeOwnedSteamShortcuts(): Promise<SteamRemoveResult> {
   return invoke<SteamRemoveResult>("remove_owned_steam_shortcuts");
 }
 
+export interface SteamRestartResult {
+  wasRunning: boolean;
+  opened: boolean;
+}
+
+/// Fecha e reabre a Steam para ela reler o `shortcuts.vdf`. Só roda quando o
+/// usuário pede: fechar sozinho a cada atalho atrapalharia quem está
+/// adicionando vários jogos seguidos.
+export async function restartSteam(): Promise<SteamRestartResult> {
+  if (!isTauri) {
+    await delay(1200);
+    return { wasRunning: true, opened: true };
+  }
+  return invoke<SteamRestartResult>("restart_steam");
+}
+
 const demoVersionCache = new Map<string, SaveVersion[]>();
 const demoCustomLocations = new Map<string, SaveLocation[]>();
 

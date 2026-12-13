@@ -834,7 +834,7 @@ pub fn read_entries(path: &Path) -> Result<Vec<(String, BinValue)>, String> {
 
 /// A Steam está rodando? Quando está, ela mantém os atalhos em memória e
 /// ignora o que for gravado no arquivo até ser reiniciada.
-fn steam_is_running() -> bool {
+pub(crate) fn steam_is_running() -> bool {
     #[cfg(windows)]
     {
         let output = std::process::Command::new("tasklist")
@@ -856,6 +856,137 @@ fn steam_is_running() -> bool {
             .flatten()
             .is_some()
     }
+}
+
+/// Espera a Steam sumir da lista de processos.
+///
+/// O fechamento é assíncrono — pedir para sair não quer dizer que já saiu, e
+/// abrir uma segunda instância enquanto ela ainda grava o `shortcuts.vdf` deixa
+/// a biblioteca pela metade. Por isso o reinício só abre quando ela fecha de
+/// fato, dentro de um tempo limite.
+fn esperar_steam_fechar(
+    ainda_rodando: &dyn Fn() -> bool,
+    tentativas: u32,
+    intervalo: std::time::Duration,
+) -> bool {
+    for _ in 0..tentativas {
+        if !ainda_rodando() {
+            return true;
+        }
+        std::thread::sleep(intervalo);
+    }
+    !ainda_rodando()
+}
+
+/// Pede à Steam para fechar, como o menu "Sair" faria.
+///
+/// `steam.exe -shutdown` é o caminho oficial e não depende do protocolo
+/// `steam://` estar registrado; se por algum motivo falhar, o protocolo é a
+/// segunda tentativa.
+fn pedir_fechamento_steam(root: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: sem isso um console pisca na tela do usuário.
+        const SEM_JANELA: u32 = 0x0800_0000;
+        let exe = root.join("steam.exe");
+        let exe = if exe.is_file() {
+            exe
+        } else {
+            PathBuf::from("steam.exe")
+        };
+        let direto = std::process::Command::new(&exe)
+            .arg("-shutdown")
+            .creation_flags(SEM_JANELA)
+            .spawn()
+            .map(|_| ());
+        if direto.is_ok() {
+            return Ok(());
+        }
+        let via_protocolo = std::process::Command::new("cmd")
+            .args(["/C", "start", "", "steam://exit"])
+            .creation_flags(SEM_JANELA)
+            .spawn()
+            .map(|_| ());
+        via_protocolo.map_err(|error| {
+            format!(
+                "Não foi possível pedir para a Steam fechar: {error}. Feche pelo menu Steam → Sair."
+            )
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        std::process::Command::new("pkill")
+            .args(["-TERM", "-x", "steam"])
+            .status()
+            .map(|_| ())
+            .map_err(|error| format!("Não foi possível pedir para a Steam fechar: {error}"))
+    }
+}
+
+fn abrir_steam(root: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let exe = root.join("steam.exe");
+        if !exe.is_file() {
+            return Err(format!("Não encontrei a Steam em {}.", exe.display()));
+        }
+        std::process::Command::new(exe)
+            .current_dir(root)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("Não foi possível abrir a Steam: {error}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let exe = root.join("steam.sh");
+        let alvo = if exe.is_file() {
+            exe
+        } else {
+            PathBuf::from("steam")
+        };
+        std::process::Command::new(alvo)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("Não foi possível abrir a Steam: {error}"))
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamRestartResult {
+    pub was_running: bool,
+    pub opened: bool,
+}
+
+/// Fecha e reabre a Steam para ela reler o `shortcuts.vdf`.
+///
+/// Só roda quando o usuário aperta o botão: fechar sozinho a cada atalho
+/// atrapalharia quem está adicionando vários jogos seguidos.
+pub fn restart(app_config: &AppConfig) -> Result<SteamRestartResult, String> {
+    let root = steam_root(app_config)
+        .ok_or_else(|| "Não encontrei a instalação da Steam.".to_string())?;
+    let estava_rodando = steam_is_running();
+    if estava_rodando {
+        pedir_fechamento_steam(&root)?;
+        let tempo = std::time::Duration::from_millis(500);
+        if !esperar_steam_fechar(&steam_is_running, 60, tempo) {
+            return Err(
+                "A Steam não fechou em 30 segundos. Feche pelo menu Steam → Sair e abra de novo."
+                    .to_string(),
+            );
+        }
+        // Ela grava os arquivos de perfil logo antes de encerrar. Abrir em cima
+        // disso pode fazer a nova instância descartar o que acabou de ser
+        // escrito, então damos um instante depois que o processo sumiu.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+    abrir_steam(&root)?;
+    Ok(SteamRestartResult {
+        was_running: estava_rodando,
+        opened: true,
+    })
 }
 
 pub fn status(app_config: &AppConfig) -> SteamStatus {
@@ -1405,6 +1536,42 @@ mod tests {
                 ]),
             ),
         ]
+    }
+
+    /// O reinício só pode abrir a Steam depois que ela fechou de verdade, senão
+    /// a nova instância sobe em cima da que ainda está gravando o perfil.
+    #[test]
+    fn espera_a_steam_fechar_antes_de_reabrir() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        // Fecha na terceira checagem: precisa esperar e então dar verdadeiro.
+        let checagens = Cell::new(0);
+        let fecha_logo = || {
+            checagens.set(checagens.get() + 1);
+            checagens.get() < 3
+        };
+        let fechou = esperar_steam_fechar(&fecha_logo, 10, Duration::from_millis(1));
+        assert!(fechou, "deveria detectar o fechamento");
+        assert_eq!(checagens.get(), 3, "parou de checar cedo demais");
+
+        // Já estava fechada: não precisa esperar nenhuma checagem extra.
+        let ja_fechada = Cell::new(0);
+        let nunca_roda = || {
+            ja_fechada.set(ja_fechada.get() + 1);
+            false
+        };
+        assert!(esperar_steam_fechar(&nunca_roda, 10, Duration::from_millis(1)));
+        assert_eq!(ja_fechada.get(), 1);
+
+        // Não fecha dentro do tempo: devolve falso para o comando avisar em vez
+        // de abrir uma segunda Steam.
+        let sempre_roda = || true;
+        assert!(!esperar_steam_fechar(
+            &sempre_roda,
+            3,
+            Duration::from_millis(1)
+        ));
     }
 
     /// O arquivo tem de terminar com o fechamento do mapa raiz, como o que a

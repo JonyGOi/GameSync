@@ -945,6 +945,9 @@ export default function App() {
             onRefresh={() => navigate("steam")}
             onRemoveAll={() => void handleRemoveAllShortcuts()}
             onOpenSettings={openCloudSettings}
+            onRestarted={() => navigate("steam")}
+            pushToast={pushToast}
+            errorMessage={errorMessage}
           />
         ) : (
           <SettingsPage

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -6,12 +7,15 @@ import {
   Gamepad2,
   LoaderCircle,
   MonitorUp,
+  Power,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Trash2
 } from "lucide-react";
 import type { OwnedShortcut, SteamStatus } from "../types";
 import { pluralize } from "../lib/format";
+import { restartSteam } from "../lib/api";
 
 interface SteamPageProps {
   status: SteamStatus | null;
@@ -20,9 +24,44 @@ interface SteamPageProps {
   onRefresh: () => void;
   onRemoveAll: () => void;
   onOpenSettings: () => void;
+  onRestarted: () => void;
+  pushToast: (kind: "success" | "error" | "info", title: string, body?: string) => void;
+  errorMessage: (error: unknown) => string;
 }
 
-export function SteamPage({ status, shortcuts, busy, onRefresh, onRemoveAll, onOpenSettings }: SteamPageProps) {
+export function SteamPage({
+  status,
+  shortcuts,
+  busy,
+  onRefresh,
+  onRemoveAll,
+  onOpenSettings,
+  onRestarted,
+  pushToast,
+  errorMessage
+}: SteamPageProps) {
+  const [restarting, setRestarting] = useState(false);
+
+  async function handleRestart() {
+    setRestarting(true);
+    try {
+      const result = await restartSteam();
+      pushToast(
+        "success",
+        "Steam reiniciada",
+        result.wasRunning
+          ? "Ela foi fechada e aberta de novo: os atalhos e as capas já devem estar na biblioteca."
+          : "A Steam não estava aberta, então só abri de novo. Os atalhos já vão aparecer na biblioteca."
+      );
+      // O estado muda (ela estava fechando e volta rodando), então relemos.
+      onRestarted();
+    } catch (reason) {
+      pushToast("error", "Não foi possível reiniciar a Steam", errorMessage(reason));
+    } finally {
+      setRestarting(false);
+    }
+  }
+
   return (
     <div className="settings-page steam-page">
       <header className="page-header page-header--settings">
@@ -139,10 +178,33 @@ export function SteamPage({ status, shortcuts, busy, onRefresh, onRemoveAll, onO
             )}
           </section>
 
+          <section className="steam-restart" aria-live="polite">
+            <span className="steam-restart__icon">
+              {status?.steamRunning ? <AlertTriangle size={20} /> : <Power size={20} />}
+            </span>
+            <div className="steam-restart__text">
+              <h2>{status?.steamRunning ? "Reinicie a Steam para ver os atalhos" : "Steam fechada"}</h2>
+              <p>
+                {status?.steamRunning
+                  ? "A Steam só relê o shortcuts.vdf ao abrir. Adicione quantos jogos quiser e reinicie uma vez — nada é reiniciado sozinho."
+                  : "Abra a Steam para ela carregar os atalhos gravados. Se já adicionou todos os jogos, pode abrir agora."}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="button button--primary"
+              onClick={() => void handleRestart()}
+              disabled={restarting || busy}
+            >
+              {restarting ? <LoaderCircle size={16} className="spin" /> : <RotateCcw size={16} />}
+              {restarting ? "Reiniciando…" : status?.steamRunning ? "Reiniciar Steam" : "Abrir Steam"}
+            </button>
+          </section>
+
           <div className="steam-note">
             <ExternalLink size={15} />
             <span>
-              Reinicie a Steam se os atalhos ou capas novos não aparecerem imediatamente.
+              Capas novas também só aparecem depois de reiniciar a Steam.
             </span>
           </div>
         </>

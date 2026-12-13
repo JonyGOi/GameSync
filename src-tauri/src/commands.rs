@@ -423,6 +423,15 @@ pub fn remove_games_from_steam(
     crate::steam_shortcuts::remove_games(&config, &game_ids)
 }
 
+/// Fecha e reabre a Steam para ela reler os atalhos recém-gravados. Só é
+/// chamado quando o usuário aperta o botão; nunca durante a gravação, para não
+/// atrapalhar quem está adicionando vários jogos.
+#[tauri::command]
+pub fn restart_steam(app: AppHandle) -> Result<crate::steam_shortcuts::SteamRestartResult, String> {
+    let config = config::load(&app)?;
+    crate::steam_shortcuts::restart(&config)
+}
+
 #[tauri::command]
 pub fn remove_owned_steam_shortcuts(
     app: AppHandle,
