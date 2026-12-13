@@ -1,12 +1,22 @@
 mod archive;
 mod commands;
-mod config;
-mod games;
+pub mod config;
+pub mod games;
 mod metadata;
 mod paths;
 mod saves;
 mod security;
-mod steam_shortcuts;
+pub mod steam_shortcuts;
+
+// Os testes de integração (tests/) precisam enxergar a lógica de atalhos da
+// Steam e os jogos como o app os vê. Não muda nada no binário final.
+#[doc(hidden)]
+pub mod testes_internos {
+    pub use crate::config::AppConfig;
+    pub use crate::games::scanners::steam;
+    pub use crate::games::{Game, Launcher};
+    pub use crate::steam_shortcuts;
+}
 
 use tauri::Emitter;
 

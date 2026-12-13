@@ -310,6 +310,21 @@ demais. Os caminhos são canonicalizados, deduplicados e recebem um ID SHA-256 e
   snapshots automáticos antes da restauração.
 - Logs não registram credenciais nem conteúdo de saves.
 
+## Atalhos na Steam
+
+O GameSync grava o `shortcuts.vdf` direto na pasta do perfil e por isso precisa acertar
+três detalhes do formato binário; qualquer um deles faz a Steam ignorar o arquivo inteiro
+e apagá-lo na abertura seguinte, sem aviso (`LoadShortcuts: failed to load shortcut file`).
+
+1. **Pasta do perfil.** A Steam usa `userdata/<accountID>` (o SteamID de 64 bits menos
+   `76561197960265728`), não `userdata/<SteamID64>`. Ao gravar na pasta errada o atalho
+   nunca aparece.
+2. **Byte de fim do mapa raiz.** O arquivo precisa terminar em `08`; esse byte fecha o
+   mapa raiz, depois dos `08` que fecham a lista de atalhos e o `tags` de cada um. O
+   arquivo que a Steam grava com um atalho de 336 bytes termina em `08 08 08 08`.
+3. **`tags` e `sortas`.** Cada atalho leva `sortas` vazio (string) e `tags` como mapa
+   vazio; antes a versão 1.3.12 gravava texto dentro de `tags` e omitia `sortas`.
+
 ## Limitações conhecidas
 
 - A sincronização em nuvem requer rclone e um remote configurado; o login OAuth é feito

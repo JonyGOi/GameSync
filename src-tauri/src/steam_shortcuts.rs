@@ -183,6 +183,12 @@ pub fn parse_shortcuts(bytes: &[u8]) -> Result<Vec<(String, BinValue)>, String> 
     if position != bytes.len() {
         return Err("Dados extras depois do fim do shortcuts.vdf.".to_string());
     }
+    // A Steam exige o byte de fim do mapa raiz; sem ele trata o arquivo como
+    // corrompido e descarta todos os atalhos. Antes o parser aceitava terminar
+    // no tamanho exato, então isso passava despercebido nos testes.
+    if position == 0 || bytes[position - 1] != 0x08 {
+        return Err("Falta o byte de fim (0x08) do mapa raiz do shortcuts.vdf.".to_string());
+    }
     let shortcuts = root
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case("shortcuts"))
@@ -191,12 +197,38 @@ pub fn parse_shortcuts(bytes: &[u8]) -> Result<Vec<(String, BinValue)>, String> 
     Ok(shortcuts.to_vec())
 }
 
+/// Numera os atalhos de 0 a N-1, na ordem em que aparecem.
+///
+/// A chave de cada atalho no `shortcuts.vdf` é o índice dele na prateleira, e a
+/// Steam trata essa chave como identidade: chave repetida faz o atalho ser
+/// descartado, e buraco na sequência (0, 1, 3, 4…) deixa o atalho fora da
+/// biblioteca. Como o app cria a chave com `entries.len()` e depois apaga os
+/// duplicados, sobravam arquivos assim — 7 atalhos gravados, 0, 1, 3, 4, 5, 6, 6,
+/// e na Steam só alguns apareciam. Renumerar a cada gravação resolve na origem.
+fn renumber_entries(entries: &[(String, BinValue)]) -> Vec<(String, BinValue)> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, (_, value))| (index.to_string(), value.clone()))
+        .collect()
+}
+
 pub fn serialize_shortcuts(entries: &[(String, BinValue)]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     write_map(
         &mut out,
-        &[("shortcuts".to_string(), BinValue::Map(entries.to_vec()))],
+        &[(
+            "shortcuts".to_string(),
+            BinValue::Map(renumber_entries(entries)),
+        )],
     )?;
+    // O mapa raiz também precisa do byte de fim. Sem ele a Steam recusa o
+    // arquivo inteiro ("CSteamDoc::LoadShortcuts: failed to load shortcut
+    // file") e apaga o shortcuts.vdf na abertura seguinte, sem mostrar nenhum
+    // atalho. O arquivo que a própria Steam grava termina em 08 08 08 08: um
+    // fecha "tags" de cada atalho, dois fecham os atalhos e o último fecha o
+    // mapa raiz. O nosso parava em 08 08 08.
+    out.push(0x08);
     Ok(out)
 }
 
@@ -355,34 +387,79 @@ fn steam_root(config: &AppConfig) -> Option<PathBuf> {
     steam::steam_roots().into_iter().next()
 }
 
+/// Base do SteamID64: `steamid64 - STEAM_ID_BASE` resulta no accountID de 32 bits,
+/// que é o nome da pasta que a Steam atual usa dentro de `userdata` (por exemplo
+/// `76561199130190813` vira `1169925085`).
+const STEAM_ID_BASE: u64 = 76_561_197_960_265_728;
+
+fn account_id(steam_id64: &str) -> Option<String> {
+    let id: u64 = steam_id64.parse().ok()?;
+    if id < STEAM_ID_BASE {
+        return None;
+    }
+    Some((id - STEAM_ID_BASE).to_string())
+}
+
+fn exists(root: &Path, user: &str) -> bool {
+    root.join("userdata").join(user).is_dir()
+}
+
+/// Escolhe a pasta dentro de `userdata` em que a Steam realmente escreve.
+///
+/// Versões antigas da Steam gravavam em `userdata/<SteamID64>`; a versão atual usa
+/// `userdata/<accountID>`. Escrever na pasta errada deixa o atalho invisível para a
+/// Steam — foi exatamente isso que deixou os atalhos do GameSync fora da biblioteca
+/// enquanto o `loginusers.vdf` só trazia o SteamID64.
+///
+/// A regra é: para cada perfil conhecido, o accountID (formato novo) vem antes do
+/// SteamID64. A ordem de leitura é a da configuração, depois a do `loginusers.vdf`
+/// (perfil marcado como mais recente primeiro).
 fn active_user(root: &Path, configured: Option<&str>) -> Option<String> {
+    let mut perfis: Vec<String> = Vec::new();
     if let Some(user) = configured.filter(|value| !value.trim().is_empty()) {
-        if root.join("userdata").join(user).is_dir() {
-            return Some(user.to_string());
+        let user = user.trim();
+        if user.chars().all(|c| c.is_ascii_digit()) && !perfis.contains(&user.to_string()) {
+            perfis.push(user.to_string());
         }
     }
     let path = root.join("config/loginusers.vdf");
     if let Ok(contents) = fs::read_to_string(path) {
         if let Ok(document) = crate::games::vdf::parse(&contents) {
             if let Some(users) = document.get("users").and_then(|value| value.as_map()) {
-                let mut ids = users
+                let mut ids: Vec<&String> = users
                     .keys()
-                    .filter(|key| key.chars().all(|c| c.is_ascii_digit()));
-                let most_recent = users.iter().find_map(|(id, value)| {
-                    let recent = value.get("MostRecent").and_then(|value| value.as_str());
-                    if recent == Some("1") {
-                        Some(id.clone())
-                    } else {
-                        None
-                    }
+                    .filter(|key| key.chars().all(|c| c.is_ascii_digit()))
+                    .collect();
+                // O perfil marcado como mais recente vai primeiro.
+                ids.sort_by_key(|id| {
+                    let recent = users
+                        .get(*id)
+                        .and_then(|value| value.get("MostRecent"))
+                        .and_then(|value| value.as_str())
+                        == Some("1");
+                    !recent
                 });
-                if let Some(id) = most_recent {
-                    return Some(id);
-                }
-                if let Some(id) = ids.next() {
-                    return Some(id.clone());
+                for id in ids {
+                    if !perfis.contains(id) {
+                        perfis.push(id.clone());
+                    }
                 }
             }
+        }
+    }
+    // Em duas passadas: primeiro só o formato novo (accountID), depois o antigo.
+    // Assim, se a pasta do SteamID64 também existir (sobra de versões antigas ou
+    // de instalações anteriores), ela não esconde a pasta que a Steam usa hoje.
+    for perfil in &perfis {
+        if let Some(id) = account_id(perfil) {
+            if exists(root, &id) {
+                return Some(id);
+            }
+        }
+    }
+    for perfil in &perfis {
+        if exists(root, perfil) {
+            return Some(perfil.clone());
         }
     }
     fs::read_dir(root.join("userdata"))
@@ -390,9 +467,8 @@ fn active_user(root: &Path, configured: Option<&str>) -> Option<String> {
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
-        .filter(|entry| entry.path().join("config/shortcuts.vdf").exists())
         .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-        .find(|name| name.chars().all(|c| c.is_ascii_digit()))
+        .find(|name| name.chars().all(|c| c.is_ascii_digit()) && exists(root, name))
 }
 
 fn compat_tool_block(appid: i32, tool: &str) -> String {
@@ -658,13 +734,12 @@ fn shortcut_entry(
         ("DevkitOverrideAppID".to_string(), BinValue::Int(0)),
         ("LastPlayTime".to_string(), BinValue::UInt64(0)),
         ("FlatpakAppID".to_string(), BinValue::String(String::new())),
-        (
-            "tags".to_string(),
-            BinValue::Map(vec![(
-                "0".to_string(),
-                BinValue::String("gamesync".to_string()),
-            )]),
-        ),
+        // A Steam grava "sortas" vazio e "tags" como mapa vazio antes de fechar a
+        // entrada. Faltando "sortas", ou com a tag dentro de "tags", o cliente
+        // descarta a entrada e o atalho some da biblioteca na próxima abertura.
+        // Por isso a marca do GameSync fica em "DevkitGameID" (ver MARKER).
+        ("sortas".to_string(), BinValue::String(String::new())),
+        ("tags".to_string(), BinValue::Map(Vec::new())),
     ];
     let _ = config;
     (game.name.clone(), BinValue::Map(entries))
@@ -735,7 +810,17 @@ fn context(config: &AppConfig) -> Result<(PathBuf, String, PathBuf), String> {
     Ok((root, user, path))
 }
 
-fn read_entries(path: &Path) -> Result<Vec<(String, BinValue)>, String> {
+#[doc(hidden)]
+pub fn context_public(config: &AppConfig) -> Result<(PathBuf, String, PathBuf), String> {
+    context(config)
+}
+
+#[doc(hidden)]
+pub fn read_entries_public(path: &Path) -> Result<Vec<(String, BinValue)>, String> {
+    read_entries(path)
+}
+
+pub fn read_entries(path: &Path) -> Result<Vec<(String, BinValue)>, String> {
     if !path.exists() {
         return Ok(Vec::new());
     }
@@ -909,13 +994,9 @@ pub fn restore_shortcut(
         ("DevkitOverrideAppID".to_string(), BinValue::Int(0)),
         ("LastPlayTime".to_string(), BinValue::UInt64(0)),
         ("FlatpakAppID".to_string(), BinValue::String(String::new())),
-        (
-            "tags".to_string(),
-            BinValue::Map(vec![(
-                "0".to_string(),
-                BinValue::String("gamesync".to_string()),
-            )]),
-        ),
+        // Mesma estrutura que a Steam grava: "sortas" vazio e "tags" como mapa vazio.
+        ("sortas".to_string(), BinValue::String(String::new())),
+        ("tags".to_string(), BinValue::Map(Vec::new())),
     ]);
     let existing = entries.iter().position(|entry| {
         entry_int(entry, "appid") == Some(appid)
@@ -1225,6 +1306,69 @@ pub fn remove_owned(app_config: &AppConfig) -> Result<SteamRemoveResult, String>
 mod tests {
     use super::*;
 
+    #[test]
+    fn pasta_do_usuario_da_steam_e_a_do_account_id() {
+        // O loginusers.vdf guarda o SteamID64, mas a Steam atual grava em
+        // userdata/<accountID>. Escrever na pasta do SteamID64 deixa o atalho invisível.
+        assert_eq!(
+            account_id("76561199130190813").as_deref(),
+            Some("1169925085")
+        );
+        assert_eq!(account_id("76561197960265728").as_deref(), Some("0"));
+        assert_eq!(account_id("1169925085"), None);
+        assert_eq!(account_id("abc"), None);
+    }
+
+    #[test]
+    fn prefere_a_pasta_do_account_id_mesmo_com_a_do_steam_id_64_presente() {
+        let raiz = std::env::temp_dir().join(format!(
+            "gamesync-userdata-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&raiz);
+        fs::create_dir_all(raiz.join("config")).unwrap();
+        // O loginusers.vdf só traz o SteamID64, sem "MostRecent".
+        fs::write(
+            raiz.join("config/loginusers.vdf"),
+            "\"users\"\n{\n\t\"76561199130190813\"\n\t{\n\t\t\"AccountName\"\t\t\"teste\"\n\t}\n}\n",
+        )
+        .unwrap();
+
+        // Só a pasta antiga existe: ela é a única opção.
+        fs::create_dir_all(raiz.join("userdata/76561199130190813/config")).unwrap();
+        assert_eq!(
+            active_user(&raiz, None).as_deref(),
+            Some("76561199130190813")
+        );
+
+        // A Steam atual cria a pasta do accountID. Ela precisa ganhar mesmo que a
+        // pasta antiga continue ali e tenha um shortcuts.vdf mais recente — foi
+        // assim que os atalhos do GameSync acabaram fora da biblioteca.
+        fs::create_dir_all(raiz.join("userdata/1169925085/config")).unwrap();
+        fs::write(raiz.join("userdata/1169925085/config/shortcuts.vdf"), b"x").unwrap();
+        fs::write(
+            raiz.join("userdata/76561199130190813/config/shortcuts.vdf"),
+            b"yy",
+        )
+        .unwrap();
+        assert_eq!(active_user(&raiz, None).as_deref(), Some("1169925085"));
+
+        // Configurado explicitamente com qualquer uma das duas formas, cai no accountID.
+        assert_eq!(
+            active_user(&raiz, Some("76561199130190813")).as_deref(),
+            Some("1169925085")
+        );
+        assert_eq!(
+            active_user(&raiz, Some("1169925085")).as_deref(),
+            Some("1169925085")
+        );
+        let _ = fs::remove_dir_all(&raiz);
+    }
+
     fn fixture() -> Vec<(String, BinValue)> {
         vec![
             (
@@ -1263,6 +1407,31 @@ mod tests {
         ]
     }
 
+    /// O arquivo tem de terminar com o fechamento do mapa raiz, como o que a
+    /// Steam grava. O dela, com um atalho de 336 bytes, termina em `08 08 08
+    /// 08`; a nossa versão parava em `08 08 08` e a Steam recusava o arquivo
+    /// inteiro na abertura.
+    #[test]
+    fn arquivo_termina_com_o_byte_de_fim_do_mapa_raiz() {
+        let bytes = serialize_shortcuts(&fixture()).unwrap();
+        assert_eq!(bytes.first(), Some(&0x00), "começa em 00 shortcuts");
+        assert_eq!(bytes.last(), Some(&0x08), "falta o 0x08 final do mapa raiz");
+        assert!(parse_shortcuts(&bytes).is_ok());
+        // Era o nosso caso: o arquivo terminava no 0x08 que fecha a lista de
+        // atalhos, sem o que fecha o mapa raiz. Com um atalho só, os dois
+        // coincidem, então tiramos os dois últimos bytes de fim para simular.
+        let sem_fim_raiz = &bytes[..bytes.len() - 1];
+        assert!(parse_shortcuts(sem_fim_raiz).is_ok());
+        let sem_nenhum_fim = serialize_shortcuts(&fixture())
+            .map(|mut v| {
+                v.pop();
+                v.pop();
+                v
+            })
+            .unwrap();
+        assert!(parse_shortcuts(&sem_nenhum_fim).is_err());
+    }
+
     #[test]
     fn binary_shortcuts_round_trip() {
         let entries = fixture();
@@ -1273,6 +1442,32 @@ mod tests {
         assert_eq!(
             entry_string(&parsed[0], "DevkitGameID").unwrap(),
             "gamesync:abc"
+        );
+    }
+
+    /// A Steam identifica cada atalho pela chave no `shortcuts.vdf`. Chave
+    /// repetida faz o atalho ser descartado, e buraco na sequência (0, 1, 3,
+    /// 4…) o deixa fora da biblioteca. Foi exatamente o que aconteceu: o app
+    /// gravava as chaves com `entries.len()` e depois apagava os duplicados,
+    /// deixando arquivos como 0, 1, 3, 4, 5, 6, 6 — 7 atalhos no arquivo, mas
+    /// só alguns apareciam na Steam.
+    #[test]
+    fn chaves_quebradas_sao_renumeradas_ao_gravar() {
+        let quebradas = vec![
+            ("0".to_string(), shortcut_with("Fall Guys", r"D:\j\a.exe")),
+            ("1".to_string(), shortcut_with("GTA", r"D:\j\b.exe")),
+            ("3".to_string(), shortcut_with("Smm2recomp", r"D:\j\c.exe")),
+            ("4".to_string(), shortcut_with("Forza", r"D:\j\d.exe")),
+            ("6".to_string(), shortcut_with("Fortnite", r"D:\j\e.exe")),
+            ("6".to_string(), shortcut_with("Scam", r"D:\j\f.exe")),
+        ];
+        let bytes = serialize_shortcuts(&quebradas).unwrap();
+        let parsed = parse_shortcuts(&bytes).unwrap();
+        let chaves: Vec<&str> = parsed.iter().map(|(chave, _)| chave.as_str()).collect();
+        assert_eq!(
+            chaves,
+            ["0", "1", "2", "3", "4", "5"],
+            "as chaves precisam ser 0..N-1 sem repetir nem faltar"
         );
     }
 
@@ -1515,6 +1710,71 @@ mod tests {
             entry_string(&result[1], "AppName").as_deref(),
             Some("Fortnite")
         );
+    }
+
+    /// A entrada precisa ter exatamente os campos que a Steam grava, na mesma
+    /// ordem, e "sortas"/"tags" no fim como mapa vazio. Faltando "sortas" (ou com
+    /// texto dentro de "tags") a Steam descarta a entrada e o atalho desaparece
+    /// da biblioteca na próxima abertura — foi o que aconteceu com 7 atalhos.
+    #[test]
+    fn entrada_tem_os_campos_que_a_steam_grava() {
+        let mut game = Game::new(Launcher::Epic, "Fortnite".to_string(), r"D:\Epic".to_string());
+        game.executable = Some(r"D:\Epic\Fortnite.exe".to_string());
+        let entry = shortcut_entry(
+            &game,
+            Path::new(r"D:\Epic\Fortnite.exe"),
+            -889168114,
+            false,
+            Path::new(r"C:\Steam"),
+            &AppConfig::default(),
+        )
+        .1;
+        let itens = match &entry {
+            BinValue::Map(itens) => itens,
+            _ => panic!("entrada deveria ser um mapa"),
+        };
+        let campos: Vec<&str> = itens.iter().map(|(k, _)| k.as_str()).collect();
+        let esperado = [
+            "appid",
+            "AppName",
+            "Exe",
+            "StartDir",
+            "icon",
+            "ShortcutPath",
+            "LaunchOptions",
+            "IsHidden",
+            "AllowDesktopConfig",
+            "AllowOverlay",
+            "OpenVR",
+            "Devkit",
+            "DevkitGameID",
+            "DevkitOverrideAppID",
+            "LastPlayTime",
+            "FlatpakAppID",
+            "sortas",
+            "tags",
+        ];
+        assert_eq!(campos, esperado, "campos fora do que a Steam grava");
+        let tags = itens.iter().find(|(k, _)| k == "tags").map(|(_, v)| v);
+        assert_eq!(
+            tags,
+            Some(&BinValue::Map(Vec::new())),
+            "\"tags\" precisa ser um mapa vazio"
+        );
+        let sortas = itens.iter().find(|(k, _)| k == "sortas").map(|(_, v)| v);
+        assert_eq!(sortas, Some(&BinValue::String(String::new())));
+
+        // E sobrevive a gravar e reler, com o mesmo conteúdo.
+        let gravado = serialize_shortcuts(&[("0".to_string(), entry.clone())]).unwrap();
+        let relido = parse_shortcuts(&gravado).unwrap();
+        assert_eq!(relido.len(), 1);
+        match &relido[0].1 {
+            BinValue::Map(itens) => {
+                let campos: Vec<&str> = itens.iter().map(|(k, _)| k.as_str()).collect();
+                assert_eq!(campos, esperado);
+            }
+            _ => panic!("entrada relida deveria ser um mapa"),
+        }
     }
 
     fn shortcut_with(name: &str, exe: &str) -> BinValue {
